@@ -1,0 +1,410 @@
+//! The chosen LLM provider, with a model and an API key for each provider.
+//!
+//! Keys stay in Rust. The window gets a [`SettingsView`], which can only say
+//! whether a key is saved. The types that hold keys don't derive `Debug`, so a
+//! key can't end up in a log by accident.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use url::{Host, Url};
+
+const FILE: &str = "settings.json";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Claude,
+    OpenAi,
+    Gemini,
+    OpenRouter,
+    Groq,
+    Custom,
+}
+
+impl Provider {
+    const ALL: [Self; 6] = [
+        Self::Claude,
+        Self::OpenAi,
+        Self::Gemini,
+        Self::OpenRouter,
+        Self::Groq,
+        Self::Custom,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::OpenAi => "OpenAI",
+            Self::Gemini => "Gemini",
+            Self::OpenRouter => "OpenRouter",
+            Self::Groq => "Groq",
+            Self::Custom => "Other (OpenAI-compatible)",
+        }
+    }
+
+    /// `None` for a custom service, whose address the user types.
+    fn address(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("https://api.anthropic.com"),
+            Self::OpenAi => Some("https://api.openai.com/v1"),
+            Self::Gemini => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
+            Self::OpenRouter => Some("https://openrouter.ai/api/v1"),
+            Self::Groq => Some("https://api.groq.com/openai/v1"),
+            Self::Custom => None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Entry {
+    key: Option<String>,
+    model: String,
+}
+
+/// What is saved in the file.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Settings {
+    provider: Provider,
+    providers: BTreeMap<Provider, Entry>,
+    custom_address: String,
+}
+
+/// What the window sends to save.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsInput {
+    provider: Provider,
+    model: String,
+    /// Empty keeps the saved key.
+    key: String,
+    /// Only used for a custom service.
+    custom_address: String,
+}
+
+/// What the window may know.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    provider: Provider,
+    providers: Vec<ProviderView>,
+    custom_address: String,
+    warning: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderView {
+    id: Provider,
+    name: &'static str,
+    address: Option<&'static str>,
+    model: String,
+    has_key: bool,
+}
+
+pub struct Store {
+    path: PathBuf,
+    settings: Mutex<Settings>,
+    /// Set if the saved file could not be read at startup.
+    warning: Option<String>,
+}
+
+impl Store {
+    /// Reads the settings in `dir`. A damaged file is moved aside, not deleted.
+    pub fn load(dir: &Path) -> io::Result<Self> {
+        let path = dir.join(FILE);
+        let mut warning = None;
+        let settings = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(settings) => settings,
+                Err(_) => {
+                    let aside = path.with_extension("json.damaged");
+                    fs::rename(&path, &aside)?;
+                    warning = Some(format!(
+                        "The saved settings were damaged, so they were moved to {}.",
+                        aside.display()
+                    ));
+                    Settings::default()
+                }
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
+            Err(e) => return Err(e),
+        };
+        Ok(Self {
+            path,
+            settings: Mutex::new(settings),
+            warning,
+        })
+    }
+
+    pub fn view(&self) -> SettingsView {
+        self.view_of(&self.settings.lock().unwrap())
+    }
+
+    fn view_of(&self, settings: &Settings) -> SettingsView {
+        let providers = Provider::ALL
+            .into_iter()
+            .map(|id| {
+                let entry = settings.providers.get(&id);
+                ProviderView {
+                    id,
+                    name: id.name(),
+                    address: id.address(),
+                    model: entry.map(|e| e.model.clone()).unwrap_or_default(),
+                    has_key: entry.is_some_and(|e| e.key.is_some()),
+                }
+            })
+            .collect();
+        SettingsView {
+            provider: settings.provider,
+            providers,
+            custom_address: settings.custom_address.clone(),
+            warning: self.warning.clone(),
+        }
+    }
+
+    /// Saves the input and selects its provider. Nothing changes on an error.
+    pub fn save(&self, input: SettingsInput) -> Result<SettingsView, String> {
+        let mut saved = self.settings.lock().unwrap();
+        let mut next = saved.clone();
+        next.provider = input.provider;
+
+        if input.provider == Provider::Custom {
+            let address = check_address(&input.custom_address)?;
+            // A key belongs to one service, so it must not follow to another.
+            if address != next.custom_address {
+                next.providers.entry(Provider::Custom).or_default().key = None;
+                next.custom_address = address;
+            }
+        }
+
+        let entry = next.providers.entry(input.provider).or_default();
+        entry.model = input.model.trim().to_owned();
+        let key = input.key.trim();
+        if !key.is_empty() {
+            entry.key = Some(key.to_owned());
+        }
+
+        write(&self.path, &next).map_err(|e| format!("Can't save the settings: {e}"))?;
+        *saved = next;
+        Ok(self.view_of(&saved))
+    }
+}
+
+/// Returns the address in a standard form if a key may be sent to it.
+fn check_address(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Type the address of the service.".into());
+    }
+    let url = Url::parse(input)
+        .map_err(|_| "That is not a full address, such as https://example.com/v1.")?;
+    let local = match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => ip.octets() == [127, 0, 0, 1],
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if !(url.scheme() == "https" || url.scheme() == "http" && local) {
+        return Err("The address must use https, unless it is on this computer.".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Leave the user name and password out of the address.".into());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("The address can't contain ? or #.".into());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Writes a temporary file and renames it, so a crash can't damage the old one.
+fn write(path: &Path, settings: &Settings) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(settings)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    // A leftover from a crash could have other permissions.
+    match fs::remove_file(&temporary) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temporary)?;
+    file.write_all(&json)?;
+    file.sync_all()?;
+    fs::rename(&temporary, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh folder that is removed when the test ends.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("settings-test-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn input(provider: Provider, model: &str, key: &str, address: &str) -> SettingsInput {
+        SettingsInput {
+            provider,
+            model: model.into(),
+            key: key.into(),
+            custom_address: address.into(),
+        }
+    }
+
+    fn key(store: &Store, provider: Provider) -> Option<String> {
+        let settings = store.settings.lock().unwrap();
+        settings.providers.get(&provider)?.key.clone()
+    }
+
+    #[test]
+    fn keeps_a_key_and_model_for_each_provider() {
+        let dir = Dir::new("per-provider");
+        let store = Store::load(&dir.0).unwrap();
+        store.save(input(Provider::OpenAi, "a", "key-a", "")).unwrap();
+        store.save(input(Provider::Groq, "b", "key-b", "")).unwrap();
+        // An empty key field keeps the saved key.
+        store.save(input(Provider::OpenAi, "c", "", "")).unwrap();
+
+        let reloaded = Store::load(&dir.0).unwrap();
+        assert_eq!(key(&reloaded, Provider::OpenAi).as_deref(), Some("key-a"));
+        assert_eq!(key(&reloaded, Provider::Groq).as_deref(), Some("key-b"));
+        let settings = reloaded.settings.lock().unwrap();
+        assert!(settings.provider == Provider::OpenAi);
+        assert_eq!(settings.providers[&Provider::OpenAi].model, "c");
+        assert_eq!(settings.providers[&Provider::Groq].model, "b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = Dir::new("mode");
+        fs::create_dir_all(&dir.0).unwrap();
+        // Neither an old file nor a leftover one may pass on looser permissions.
+        for name in [FILE, "settings.json.tmp"] {
+            let path = dir.0.join(name);
+            fs::write(&path, "{}").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        let store = Store::load(&dir.0).unwrap();
+        store.save(input(Provider::OpenAi, "m", "k", "")).unwrap();
+
+        let mode = fs::metadata(dir.0.join(FILE)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!dir.0.join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn sends_no_key_to_the_window() {
+        let dir = Dir::new("view");
+        let store = Store::load(&dir.0).unwrap();
+        let saved = store
+            .save(input(Provider::Claude, "m", "very-secret-key", ""))
+            .unwrap();
+
+        for view in [saved, store.view()] {
+            let json = serde_json::to_string(&view).unwrap();
+            assert!(!json.contains("very-secret-key"));
+            assert!(json.contains(r#""hasKey":true"#));
+        }
+    }
+
+    #[test]
+    fn forgets_the_custom_key_when_the_address_changes() {
+        let dir = Dir::new("address");
+        let store = Store::load(&dir.0).unwrap();
+        let first = "https://one.example/v1";
+        store.save(input(Provider::Custom, "m", "key-1", first)).unwrap();
+        store.save(input(Provider::OpenAi, "m", "key-o", "")).unwrap();
+
+        // The same address written differently is not a change.
+        let same = " https://ONE.example:443/v1/ ";
+        store.save(input(Provider::Custom, "m", "", same)).unwrap();
+        assert_eq!(key(&store, Provider::Custom).as_deref(), Some("key-1"));
+
+        let second = "https://two.example/v1";
+        store.save(input(Provider::Custom, "m", "", second)).unwrap();
+        assert_eq!(key(&store, Provider::Custom), None);
+        assert_eq!(key(&store, Provider::OpenAi).as_deref(), Some("key-o"));
+
+        // A key typed along with a new address belongs to that address.
+        store.save(input(Provider::Custom, "m", "key-2", first)).unwrap();
+        assert_eq!(key(&store, Provider::Custom).as_deref(), Some("key-2"));
+    }
+
+    #[test]
+    fn requires_https_except_on_this_computer() {
+        for address in [
+            "https://example.com/v1",
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080/v1",
+        ] {
+            assert!(check_address(address).is_ok(), "{address}");
+        }
+        for address in [
+            "http://example.com/v1",
+            "http://localhost.example.com",
+            "http://127.0.0.1.example.com",
+            "http://localhost@example.com",
+            "http://192.168.1.5:11434/v1",
+            "ftp://localhost",
+            "localhost:11434/v1",
+            "https://user:pass@example.com",
+            "https://example.com/v1?key=1",
+            "",
+        ] {
+            assert!(check_address(address).is_err(), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_refused_save_changes_nothing() {
+        let dir = Dir::new("refused");
+        let store = Store::load(&dir.0).unwrap();
+        let bad = input(Provider::Custom, "m", "k", "http://example.com");
+        assert!(store.save(bad).is_err());
+        assert!(store.settings.lock().unwrap().provider == Provider::Claude);
+        assert!(!dir.0.join(FILE).exists());
+    }
+
+    #[test]
+    fn moves_a_damaged_file_aside() {
+        let dir = Dir::new("damaged");
+        fs::create_dir_all(&dir.0).unwrap();
+        fs::write(dir.0.join(FILE), "not json").unwrap();
+
+        let store = Store::load(&dir.0).unwrap();
+        assert!(store.view().warning.is_some());
+        let aside = fs::read_to_string(dir.0.join("settings.json.damaged")).unwrap();
+        assert_eq!(aside, "not json");
+    }
+}

@@ -36,3 +36,25 @@ code {
   border: 1px solid;
   border-radius: 4px;
 }
+
+form label {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+
+form input,
+form select {
+  display: block;
+  width: 100%;
+  max-width: 28rem;
+  box-sizing: border-box;
+  margin-top: 0.25rem;
+  font: inherit;
+}
+
+.hint {
+  margin: -0.25rem 0 0.75rem;
+  font-size: 0.85em;
+  opacity: 0.75;
+  overflow-wrap: anywhere;
+}

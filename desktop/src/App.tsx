@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import Settings from "./Settings";
 import "./App.css";
 
 // Mirrors BridgeState in src-tauri/src/bridge.rs.
@@ -61,6 +62,7 @@ export default function App() {
           )}
         </dd>
       </dl>
+      <Settings />
     </main>
   );
 }

@@ -541,6 +541,7 @@ dependencies = [
  "tauri-build",
  "tokio",
  "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]
