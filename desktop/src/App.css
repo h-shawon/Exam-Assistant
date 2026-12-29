@@ -2,12 +2,28 @@
   color-scheme: light dark;
   font-family: system-ui, sans-serif;
   line-height: 1.5;
+  --accent: #1a6b34;
+  --accent-back: #e8f5ec;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #7ed99a;
+    --accent-back: #16301f;
+  }
 }
 
 main {
   max-width: 40rem;
   margin: 0 auto;
   padding: 2rem;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 30rem) {
+  main {
+    padding: 1rem;
+  }
 }
 
 dt {
@@ -18,17 +34,55 @@ dd {
   margin: 0 0 1rem;
 }
 
-dd {
-  overflow-wrap: anywhere;
-}
-
 code {
   user-select: all;
 }
 
-.answer {
+/* Keeps the line breaks in what the model wrote. */
+.questions p {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+}
+
+.questions {
+  padding-left: 1.5rem;
+}
+
+.questions li {
+  margin-bottom: 2rem;
+}
+
+.question {
+  font-weight: 600;
+}
+
+.answer {
+  padding: 0.5rem 0.75rem;
+  border-left: 0.3rem solid var(--accent);
+  background: var(--accent-back);
+  font-size: 1.1em;
+  font-weight: 700;
+}
+
+.label {
+  display: block;
+  color: var(--accent);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+}
+
+details {
+  margin-top: 2rem;
+  border-top: 1px solid GrayText;
+  padding-top: 1rem;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+summary .hint {
+  font-weight: 400;
 }
 
 form label {
@@ -55,5 +109,6 @@ form select {
 
 .buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }

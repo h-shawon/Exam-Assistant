@@ -64,6 +64,23 @@ impl Assistant {
     /// inside a Tokio runtime.
     pub fn ask(&self, page: Page, target: Result<Target, String>) {
         let mut inner = self.inner.lock().unwrap();
+        self.start(&mut inner, page, target);
+    }
+
+    /// Asks about the same page again, if the last request failed. Must be
+    /// called inside a Tokio runtime.
+    pub fn retry(&self, target: Result<Target, String>) {
+        let mut inner = self.inner.lock().unwrap();
+        // Checked under the lock, so that a page that just arrived is not replaced.
+        if !matches!(inner.state.status, Status::Failed { .. }) {
+            return;
+        }
+        if let Some(page) = inner.state.page.clone() {
+            self.start(&mut inner, page, target);
+        }
+    }
+
+    fn start(&self, inner: &mut Inner, page: Page, target: Result<Target, String>) {
         inner.number += 1;
         if let Some(old) = inner.request.take() {
             old.abort();
@@ -222,6 +239,24 @@ mod tests {
         let assistant = Assistant::new(|_| {});
         assistant.cancel();
         assert_eq!(assistant.state().status, Status::Waiting);
+    }
+
+    #[tokio::test]
+    async fn retries_the_same_page_only_after_a_failure() {
+        let assistant = Assistant::new(|_| {});
+        assistant.retry(Err("nothing to retry".into()));
+        assert_eq!(assistant.state().status, Status::Waiting);
+
+        assistant.ask(page("p"), Err("No model is chosen.".into()));
+        let (address, _) = fake("200 OK", &reply(r#"{"questions":[]}"#, "stop")).await;
+        assistant.retry(Ok(target(&address)));
+        let state = settled(&assistant).await;
+        assert!(matches!(state.status, Status::Answered(_)));
+        assert_eq!(state.page.unwrap().title, "p");
+
+        // A second click arrives after the answer.
+        assistant.retry(Err("too late".into()));
+        assert!(matches!(assistant.state().status, Status::Answered(_)));
     }
 
     #[tokio::test]

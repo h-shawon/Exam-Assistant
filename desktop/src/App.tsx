@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import Settings from "./Settings";
+import Settings, { type SettingsView } from "./Settings";
 import "./App.css";
 
 // Mirrors BridgeState in src-tauri/src/bridge.rs.
@@ -67,19 +67,18 @@ function Thinking({ since }: { since: number }) {
   );
 }
 
-function Result({ state }: { state: AssistantState }) {
-  if (state.status === "waiting") return <p>Send a page with the browser extension.</p>;
-  if (state.status === "thinking") return <Thinking key={state.since} since={state.since} />;
-  if (state.status === "failed") return <p role="alert">{state.message}</p>;
-  if (state.questions.length === 0) return <p role="status">No question found on this page.</p>;
-  // The model's text is rendered as text, never as HTML.
+type Answered = AssistantState & { status: "answered" };
+
+// The model's text and the page's are rendered as text, never as HTML.
+function Questions({ state }: { state: Answered }) {
   return (
-    <ol>
+    <ol className="questions">
       {state.questions.map((item, index) => (
-        <li key={index} className="answer">
-          <p>{item.question}</p>
-          <p>
-            <strong>{item.answer}</strong>
+        <li key={index}>
+          <p className="question">{item.question}</p>
+          <p className="answer">
+            <span className="label">Answer</span>
+            {item.answer}
           </p>
           <p>{item.explanation}</p>
         </li>
@@ -89,7 +88,7 @@ function Result({ state }: { state: AssistantState }) {
 }
 
 /** Stands in the main window for a list that is shown in the results window. */
-function LongResult({ state }: { state: AssistantState & { status: "answered" } }) {
+function LongList({ state }: { state: Answered }) {
   const [error, setError] = useState<string | null>(null);
   const open = () => invoke("show_results").then(() => setError(null), setError);
   // Once for each new answer.
@@ -102,7 +101,7 @@ function LongResult({ state }: { state: AssistantState & { status: "answered" } 
     return (
       <>
         <p role="alert">{error}</p>
-        <Result state={state} />
+        <Questions state={state} />
       </>
     );
   }
@@ -116,14 +115,62 @@ function LongResult({ state }: { state: AssistantState & { status: "answered" } 
   );
 }
 
+/** The latest page and what became of it. */
+function AssistantView({ state, inMain }: { state: AssistantState; inMain?: boolean }) {
+  if (state.status === "waiting") {
+    return (
+      <p role="status">
+        To send a page, open it in your browser, click the Hybrid App extension and choose “Answer
+        the question on this page”.
+      </p>
+    );
+  }
+
+  let body: ReactNode;
+  if (state.status === "thinking") {
+    body = <Thinking key={state.since} since={state.since} />;
+  } else if (state.status === "failed") {
+    body = (
+      <>
+        <p role="alert">{state.message}</p>
+        <button type="button" onClick={() => invoke("retry_request")}>
+          Try again
+        </button>
+      </>
+    );
+  } else if (state.questions.length === 0) {
+    body = <p role="status">No question found on this page.</p>;
+  } else {
+    body = (
+      <>
+        <p className="hint">AI answers can be wrong. Check them before you rely on them.</p>
+        {inMain && state.questions.length > MAX_IN_MAIN_WINDOW ? (
+          <LongList state={state} />
+        ) : (
+          <Questions state={state} />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <article>
+      <h2>{state.page?.title || "Untitled page"}</h2>
+      {/* Not a link: following it would replace the app's window. */}
+      {state.status === "answered" && <p className="hint">{state.page?.url}</p>}
+      {body}
+    </article>
+  );
+}
+
 function ResultsWindow() {
   const assistant = useBackend<AssistantState>("assistant_state", "assistant-changed");
   if (!assistant) return null;
 
   return (
     <main>
-      <h1>{assistant.page?.title || "Results"}</h1>
-      <Result state={assistant} />
+      <h1>Results</h1>
+      <AssistantView state={assistant} />
     </main>
   );
 }
@@ -131,31 +178,39 @@ function ResultsWindow() {
 function MainWindow() {
   const bridge = useBackend<BridgeState>("bridge_state", "bridge-changed");
   const assistant = useBackend<AssistantState>("assistant_state", "assistant-changed");
+  const [setupOpen, setSetupOpen] = useState(false);
+  const wasReady = useRef<boolean | null>(null);
+
+  // Closes the section when a provider and model become saved, and opens it
+  // while they are missing. Otherwise it stays as the user left it.
+  const onSettings = useCallback((view: SettingsView) => {
+    const ready = !!view.providers.find((p) => p.id === view.provider)?.model;
+    if (ready !== wasReady.current) setSetupOpen(!ready);
+    wasReady.current = ready;
+  }, []);
+
   if (!bridge || !assistant) return null;
+  const connection = bridge.connections > 0 ? "Extension connected" : "Extension not connected";
 
   return (
     <main>
       <h1>Hybrid App</h1>
       {bridge.error && <p role="alert">{bridge.error}</p>}
-      <dl>
-        <dt>Browser extension</dt>
-        <dd role="status">{bridge.connections > 0 ? "Connected" : "Not connected"}</dd>
-        <dt>Pairing code</dt>
-        <dd>
-          <code>{bridge.pairingCode}</code>
-          <br />
-          Paste this into the extension once to pair it.
-        </dd>
-      </dl>
-      <section aria-labelledby="page-heading">
-        <h2 id="page-heading">{assistant.page?.title || "Latest page"}</h2>
-        {assistant.status === "answered" && assistant.questions.length > MAX_IN_MAIN_WINDOW ? (
-          <LongResult state={assistant} />
-        ) : (
-          <Result state={assistant} />
-        )}
-      </section>
-      <Settings />
+      <AssistantView state={assistant} inMain />
+      <details open={setupOpen} onToggle={(e) => setSetupOpen(e.currentTarget.open)}>
+        <summary>
+          Settings and pairing <span className="hint">· {connection}</span>
+        </summary>
+        <dl>
+          <dt>Pairing code</dt>
+          <dd>
+            <code>{bridge.pairingCode}</code>
+            <br />
+            Paste this into the extension once to pair it.
+          </dd>
+        </dl>
+        <Settings onView={onSettings} />
+      </details>
     </main>
   );
 }

@@ -48,6 +48,16 @@ async fn show_results(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Async so that the request can start its task on the runtime.
+#[tauri::command]
+async fn retry_request(
+    assistant: State<'_, Assistant>,
+    store: State<'_, Arc<Store>>,
+) -> Result<(), String> {
+    assistant.retry(store.target());
+    Ok(())
+}
+
 #[tauri::command]
 fn get_settings(store: State<'_, Arc<Store>>) -> SettingsView {
     store.view()
@@ -105,6 +115,7 @@ pub fn run() {
             bridge_state,
             assistant_state,
             cancel_request,
+            retry_request,
             show_results,
             get_settings,
             save_settings,

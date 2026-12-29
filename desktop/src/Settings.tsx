@@ -10,7 +10,7 @@ interface ProviderView {
   hasKey: boolean;
 }
 
-interface SettingsView {
+export interface SettingsView {
   provider: string;
   providers: ProviderView[];
   customAddress: string;
@@ -23,7 +23,8 @@ interface ModelList {
   error?: string;
 }
 
-export default function Settings() {
+/** `onView` hears what is saved: once it is read, and after each change. */
+export default function Settings({ onView }: { onView: (view: SettingsView) => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
@@ -46,6 +47,10 @@ export default function Settings() {
       setMessage({ error: true, text: String(error) }),
     );
   }, []);
+
+  useEffect(() => {
+    if (view) onView(view);
+  }, [view, onView]);
 
   const [list, setList] = useState<ModelList | null>(null);
 
