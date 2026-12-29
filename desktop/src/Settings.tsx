@@ -17,6 +17,12 @@ interface SettingsView {
   warning: string | null;
 }
 
+interface ModelList {
+  provider: string;
+  models?: string[];
+  error?: string;
+}
+
 export default function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [provider, setProvider] = useState("");
@@ -40,6 +46,22 @@ export default function Settings() {
       setMessage({ error: true, text: String(error) }),
     );
   }, []);
+
+  const [list, setList] = useState<ModelList | null>(null);
+
+  // Runs again after a save or a removal, which both replace `view`.
+  useEffect(() => {
+    if (!view) return;
+    let current = true; // A late answer for another provider is ignored.
+    setList({ provider });
+    invoke<string[]>("list_models", { provider }).then(
+      (models) => current && setList({ provider, models }),
+      (error) => current && setList({ provider, error: String(error) }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [view, provider]);
 
   if (!view) return message && <p role="alert">{message.text}</p>;
 
@@ -88,6 +110,34 @@ export default function Settings() {
     keyHint += " The key is optional. Changing the address forgets the saved key.";
   }
 
+  // The list comes from the saved address, not one that is still being typed.
+  let modelList;
+  if (custom && address !== view.customAddress) {
+    modelList = <p className="hint">Save to see the models at this address.</p>;
+  } else if (list?.provider !== provider || (!list.models && !list.error)) {
+    modelList = <p className="hint">Loading the models…</p>;
+  } else if (list.error) {
+    modelList = <p className="hint">{list.error} You can still type a model name.</p>;
+  } else if (list.models!.length === 0) {
+    modelList = <p className="hint">The provider lists no models. Type a model name.</p>;
+  } else {
+    modelList = (
+      <label>
+        Available models ({list.models!.length}). Pick one, then save.
+        <select size={8} value={model} onChange={(e) => setModel(e.target.value)}>
+          {/* Without this, a name that isn't listed highlights the first model,
+              which then can't be picked by clicking it. */}
+          {!list.models!.includes(model) && <option value={model} hidden />}
+          {list.models!.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
   return (
     <section aria-labelledby="settings-heading">
       <h2 id="settings-heading">Settings</h2>
@@ -127,6 +177,7 @@ export default function Settings() {
             spellCheck={false}
           />
         </label>
+        {modelList}
         <label>
           API key
           <input

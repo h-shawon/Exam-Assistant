@@ -1,4 +1,5 @@
 mod bridge;
+mod llm;
 mod pairing;
 mod settings;
 
@@ -27,6 +28,12 @@ fn remove_key(store: State<'_, Store>, provider: Provider) -> Result<SettingsVie
     store.remove_key(provider)
 }
 
+#[tauri::command]
+async fn list_models(store: State<'_, Store>, provider: Provider) -> Result<Vec<String>, String> {
+    let (address, key) = store.connection(provider)?;
+    llm::list_models(provider, &address, key.as_deref()).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -46,7 +53,8 @@ pub fn run() {
             bridge_state,
             get_settings,
             save_settings,
-            remove_key
+            remove_key,
+            list_models
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

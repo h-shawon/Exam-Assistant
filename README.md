@@ -30,6 +30,7 @@ To load the extension in Chrome, Edge or another Chromium browser (version 120 o
 | `desktop/src-tauri/src/bridge.rs` | WebSocket server |
 | `desktop/src-tauri/src/pairing.rs` | Pairing code |
 | `desktop/src-tauri/src/settings.rs` | Provider, model and key settings |
+| `desktop/src-tauri/src/llm` | Calls to the provider (`claude.rs`, `openai.rs`) |
 | `extension/src/background.ts` | Service worker: reads the tab and handles the popup |
 | `extension/src/connection.ts` | WebSocket client |
 | `extension/src/content.ts` | Reads the page |

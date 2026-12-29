@@ -174,6 +174,21 @@ impl Store {
         }
     }
 
+    /// Where to reach a provider and with which key, from what is saved.
+    pub fn connection(&self, provider: Provider) -> Result<(String, Option<String>), String> {
+        let settings = self.settings.lock().unwrap();
+        let key = settings.providers.get(&provider).and_then(|e| e.key.clone());
+        let address = match provider.address() {
+            Some(_) if key.is_none() => return Err("Save an API key to see the models.".into()),
+            Some(address) => address.to_owned(),
+            None if settings.custom_address.is_empty() => {
+                return Err("Save the address to see the models.".into());
+            }
+            None => settings.custom_address.clone(),
+        };
+        Ok((address, key))
+    }
+
     /// Saves the input and selects its provider. Nothing changes on an error.
     pub fn save(&self, input: SettingsInput) -> Result<SettingsView, String> {
         let mut saved = self.settings.lock().unwrap();
@@ -320,6 +335,24 @@ mod tests {
         assert_eq!(settings.providers[&Provider::OpenAi].model, "c");
         assert_eq!(settings.providers[&Provider::Groq].model, "b");
         assert_eq!(settings.providers[&Provider::DeepSeek].model, "d");
+    }
+
+    #[test]
+    fn connects_only_with_what_is_saved() {
+        let dir = Dir::new("connection");
+        let store = Store::load(&dir.0).unwrap();
+        assert!(store.connection(Provider::OpenAi).is_err());
+        assert!(store.connection(Provider::Custom).is_err());
+
+        store.save(input(Provider::OpenAi, "", "key-o", "")).unwrap();
+        let address = "http://localhost:11434/v1";
+        store.save(input(Provider::Custom, "", "", address)).unwrap();
+
+        let (openai, key) = store.connection(Provider::OpenAi).unwrap();
+        assert_eq!(openai, "https://api.openai.com/v1");
+        assert_eq!(key.as_deref(), Some("key-o"));
+        let custom = store.connection(Provider::Custom).unwrap();
+        assert!(custom == (address.to_owned(), None));
     }
 
     #[test]
