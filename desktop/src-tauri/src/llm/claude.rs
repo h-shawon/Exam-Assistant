@@ -8,6 +8,8 @@ use anthropic::types::messages::{
 use anthropic::types::models::ModelListParams;
 use anthropic::{CallError, Client, ClientBuilder, StreamError};
 
+use crate::settings::on_this_computer;
+
 use super::{
     Answers, CUT_OFF, DECLINED, INSTRUCTIONS, INTERRUPTED, SILENT, TIMED_OUT, TIMEOUT, Target,
     UNREACHABLE, WRONG_FORM, reported_error, status_error,
@@ -18,7 +20,12 @@ const MAX_TOKENS: i64 = 32_000;
 
 fn client(address: &str, key: &str, timeout: Duration, retries: u32) -> Result<Client, String> {
     // `new`, not `from_env`: only the saved settings decide where the key goes.
-    ClientBuilder::new()
+    let mut builder = ClientBuilder::new();
+    // A proxy would get the key in plain text from a request to this computer.
+    if on_this_computer(address) {
+        builder = builder.no_proxy();
+    }
+    builder
         .api_key(key)
         .base_url(address)
         // Until the reply starts, and then between its parts, pings included.

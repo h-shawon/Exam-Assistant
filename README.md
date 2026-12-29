@@ -39,6 +39,10 @@ To load the extension in Chrome, Edge or another Chromium browser (version 120 o
 
 The message types are written twice, in `extension/src/messages.ts` and in `bridge.rs`. Change them together.
 
+## Known limits
+
+- The extension doesn't check that it is talking to the desktop app. If the app is closed, or starts after another program has taken port 17893, that program can receive the pairing code and the text of the pages you send. Keep the app open while you use the extension, and don't send pages with private information.
+
 ## Security
 
 - The title and text of a page you send go to the provider you chose. Don't send pages with private information.

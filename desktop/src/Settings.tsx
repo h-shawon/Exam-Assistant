@@ -10,7 +10,7 @@ interface ProviderView {
   hasKey: boolean;
 }
 
-export interface SettingsView {
+interface SettingsView {
   provider: string;
   providers: ProviderView[];
   customAddress: string;
@@ -18,13 +18,18 @@ export interface SettingsView {
 }
 
 interface ModelList {
+  /** What was saved when the list was asked for. */
+  view: SettingsView;
   provider: string;
   models?: string[];
   error?: string;
 }
 
-/** `onView` hears what is saved: once it is read, and after each change. */
-export default function Settings({ onView }: { onView: (view: SettingsView) => void }) {
+/**
+ * `onReady` hears whether the saved provider and model work: false without a
+ * model or if the model list fails to load, true once the list has loaded.
+ */
+export default function Settings({ onReady }: { onReady: (ready: boolean) => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
@@ -48,25 +53,31 @@ export default function Settings({ onView }: { onView: (view: SettingsView) => v
     );
   }, []);
 
-  useEffect(() => {
-    if (view) onView(view);
-  }, [view, onView]);
-
   const [list, setList] = useState<ModelList | null>(null);
 
   // Runs again after a save or a removal, which both replace `view`.
   useEffect(() => {
     if (!view) return;
     let current = true; // A late answer for another provider is ignored.
-    setList({ provider });
+    setList({ view, provider });
     invoke<string[]>("list_models", { provider }).then(
-      (models) => current && setList({ provider, models }),
-      (error) => current && setList({ provider, error: String(error) }),
+      (models) => current && setList({ view, provider, models }),
+      (error) => current && setList({ view, provider, error: String(error) }),
     );
     return () => {
       current = false;
     };
   }, [view, provider]);
+
+  useEffect(() => {
+    // Only the saved provider counts, not one that is being looked at.
+    if (!view || provider !== view.provider) return;
+    if (!view.providers.find((p) => p.id === provider)?.model) return onReady(false);
+    // A list from before the last save says nothing about it.
+    if (list?.view !== view || list.provider !== provider) return;
+    if (list.models) onReady(true);
+    else if (list.error) onReady(false);
+  }, [view, provider, list, onReady]);
 
   if (!view) return message && <p role="alert">{message.text}</p>;
 

@@ -8,6 +8,7 @@ use tokio::task::AbortHandle;
 
 use crate::bridge::Page;
 use crate::llm::{self, Answers, Target};
+use crate::settings::Sent;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
@@ -38,7 +39,7 @@ struct Inner {
     state: AssistantState,
     /// Goes up with each page, so that an old answer can be recognised.
     number: u64,
-    request: Option<AbortHandle>,
+    request: Option<(AbortHandle, Sent)>,
 }
 
 #[derive(Clone)]
@@ -60,16 +61,17 @@ impl Assistant {
     }
 
     /// Cancels the request for the previous page and starts one for this page.
-    /// `target` says where to send it, or why it can't be sent. Must be called
+    /// `target` says where to send it, or why it can't be sent. It is called
+    /// under the lock, so that `review` sees every request. Must be called
     /// inside a Tokio runtime.
-    pub fn ask(&self, page: Page, target: Result<Target, String>) {
+    pub fn ask(&self, page: Page, target: impl FnOnce() -> Result<Target, String>) {
         let mut inner = self.inner.lock().unwrap();
         self.start(&mut inner, page, target);
     }
 
     /// Asks about the same page again, if the last request failed. Must be
     /// called inside a Tokio runtime.
-    pub fn retry(&self, target: Result<Target, String>) {
+    pub fn retry(&self, target: impl FnOnce() -> Result<Target, String>) {
         let mut inner = self.inner.lock().unwrap();
         // Checked under the lock, so that a page that just arrived is not replaced.
         if !matches!(inner.state.status, Status::Failed { .. }) {
@@ -80,24 +82,34 @@ impl Assistant {
         }
     }
 
-    fn start(&self, inner: &mut Inner, page: Page, target: Result<Target, String>) {
+    fn start(
+        &self,
+        inner: &mut Inner,
+        page: Page,
+        target: impl FnOnce() -> Result<Target, String>,
+    ) {
         inner.number += 1;
-        if let Some(old) = inner.request.take() {
+        if let Some((old, _)) = inner.request.take() {
             old.abort();
         }
         inner.state = AssistantState {
             page: Some(page.clone()),
             status: Status::Thinking { since: now() },
         };
-        match target {
+        match target() {
             Ok(target) => {
+                let sent = Sent {
+                    provider: target.provider,
+                    address: target.address.clone(),
+                    with_key: target.key.is_some(),
+                };
                 let number = inner.number;
                 let assistant = self.clone();
                 let task = tokio::spawn(async move {
                     let result = llm::ask(&target, &page).await;
                     assistant.finish(number, result);
                 });
-                inner.request = Some(task.abort_handle());
+                inner.request = Some((task.abort_handle(), sent));
             }
             Err(message) => inner.state.status = Status::Failed { message },
         }
@@ -106,15 +118,22 @@ impl Assistant {
 
     /// Stops the request that is running, if there is one.
     pub fn cancel(&self) {
+        self.review(|_| Some("You cancelled the request."));
+    }
+
+    /// Stops the running request if `reason` gives one for it.
+    pub fn review(&self, reason: impl FnOnce(&Sent) -> Option<&'static str>) {
         let mut inner = self.inner.lock().unwrap();
-        let Some(request) = inner.request.take() else {
+        let Some(message) = inner.request.as_ref().and_then(|(_, sent)| reason(sent)) else {
             return;
         };
-        request.abort();
+        if let Some((request, _)) = inner.request.take() {
+            request.abort();
+        }
         // The task may be past the point where aborting stops it.
         inner.number += 1;
         inner.state.status = Status::Failed {
-            message: "You cancelled the request.".into(),
+            message: message.into(),
         };
         (self.on_change)(&inner.state);
     }
@@ -166,7 +185,7 @@ mod tests {
         let assistant = Assistant::new(move |s| log.lock().unwrap().push(s.status.clone()));
         let (address, _) = fake("200 OK", &reply(r#"{"questions":[]}"#, "stop")).await;
 
-        assistant.ask(page("p"), Ok(target(&address)));
+        assistant.ask(page("p"), || Ok(target(&address)));
         let state = settled(&assistant).await;
 
         let answered = Status::Answered(Answers { questions: vec![] });
@@ -182,7 +201,7 @@ mod tests {
     #[tokio::test]
     async fn says_why_a_page_cannot_be_sent() {
         let assistant = Assistant::new(|_| {});
-        assistant.ask(page("p"), Err("No model is chosen.".into()));
+        assistant.ask(page("p"), || Err("No model is chosen.".into()));
         let message = "No model is chosen.".into();
         assert_eq!(assistant.state().status, Status::Failed { message });
     }
@@ -193,11 +212,11 @@ mod tests {
         let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let slow = format!("http://{}", silent.local_addr().unwrap());
         let assistant = Assistant::new(|_| {});
-        assistant.ask(page("old"), Ok(target(&slow)));
+        assistant.ask(page("old"), || Ok(target(&slow)));
         let (mut stream, _) = silent.accept().await.unwrap();
 
         let (fast, _) = fake("200 OK", &reply(r#"{"questions":[]}"#, "stop")).await;
-        assistant.ask(page("new"), Ok(target(&fast)));
+        assistant.ask(page("new"), || Ok(target(&fast)));
         let state = settled(&assistant).await;
         assert_eq!(state.page.unwrap().title, "new");
         assert!(matches!(state.status, Status::Answered(_)));
@@ -216,7 +235,7 @@ mod tests {
         let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let slow = format!("http://{}", silent.local_addr().unwrap());
         let assistant = Assistant::new(|_| {});
-        assistant.ask(page("p"), Ok(target(&slow)));
+        assistant.ask(page("p"), || Ok(target(&slow)));
         let (mut stream, _) = silent.accept().await.unwrap();
 
         assistant.cancel();
@@ -244,26 +263,51 @@ mod tests {
     #[tokio::test]
     async fn retries_the_same_page_only_after_a_failure() {
         let assistant = Assistant::new(|_| {});
-        assistant.retry(Err("nothing to retry".into()));
+        assistant.retry(|| Err("nothing to retry".into()));
         assert_eq!(assistant.state().status, Status::Waiting);
 
-        assistant.ask(page("p"), Err("No model is chosen.".into()));
+        assistant.ask(page("p"), || Err("No model is chosen.".into()));
         let (address, _) = fake("200 OK", &reply(r#"{"questions":[]}"#, "stop")).await;
-        assistant.retry(Ok(target(&address)));
+        assistant.retry(|| Ok(target(&address)));
         let state = settled(&assistant).await;
         assert!(matches!(state.status, Status::Answered(_)));
         assert_eq!(state.page.unwrap().title, "p");
 
         // A second click arrives after the answer.
-        assistant.retry(Err("too late".into()));
+        assistant.retry(|| Err("too late".into()));
         assert!(matches!(assistant.state().status, Status::Answered(_)));
+    }
+
+    #[tokio::test]
+    async fn stops_the_request_when_there_is_a_reason() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = format!("http://{}", silent.local_addr().unwrap());
+        let assistant = Assistant::new(|_| {});
+        assistant.ask(page("p"), || Ok(target(&slow)));
+        let (mut stream, _) = silent.accept().await.unwrap();
+
+        assistant.review(|_| None);
+        assert!(matches!(assistant.state().status, Status::Thinking { .. }));
+        assistant.review(|sent| {
+            assert_eq!(sent.address, slow);
+            assert!(sent.with_key);
+            Some("Why it stopped.")
+        });
+        let message = "Why it stopped.".into();
+        assert_eq!(assistant.state().status, Status::Failed { message });
+        let mut sink = tokio::io::sink();
+        let closed = tokio::io::copy(&mut stream, &mut sink);
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .expect("the connection should be closed")
+            .unwrap();
     }
 
     #[tokio::test]
     async fn ignores_a_late_answer() {
         let assistant = Assistant::new(|_| {});
-        assistant.ask(page("old"), Err("first".into()));
-        assistant.ask(page("new"), Err("second".into()));
+        assistant.ask(page("old"), || Err("first".into()));
+        assistant.ask(page("new"), || Err("second".into()));
         // As if the first request had finished just as it was aborted.
         assistant.finish(1, Ok(Answers { questions: vec![] }));
         let message = "second".into();

@@ -26,6 +26,7 @@ export async function startApp(dataDir) {
   const code = await until(() => readFile(codeFile, "utf8"), "the pairing code");
   return {
     code,
+    running: () => app.exitCode === null && app.signalCode === null,
     stop: async () => {
       app.kill();
       await exited;

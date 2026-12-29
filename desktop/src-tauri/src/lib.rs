@@ -54,7 +54,7 @@ async fn retry_request(
     assistant: State<'_, Assistant>,
     store: State<'_, Arc<Store>>,
 ) -> Result<(), String> {
-    assistant.retry(store.target());
+    assistant.retry(|| store.target());
     Ok(())
 }
 
@@ -64,13 +64,26 @@ fn get_settings(store: State<'_, Arc<Store>>) -> SettingsView {
 }
 
 #[tauri::command]
-fn save_settings(store: State<'_, Arc<Store>>, input: SettingsInput) -> Result<SettingsView, String> {
-    store.save(input)
+fn save_settings(
+    store: State<'_, Arc<Store>>,
+    assistant: State<'_, Assistant>,
+    input: SettingsInput,
+) -> Result<SettingsView, String> {
+    let view = store.save(input)?;
+    assistant.review(|sent| store.stop_reason(sent));
+    Ok(view)
 }
 
 #[tauri::command]
-fn remove_key(store: State<'_, Arc<Store>>, provider: Provider) -> Result<SettingsView, String> {
-    store.remove_key(provider)
+fn remove_key(
+    store: State<'_, Arc<Store>>,
+    assistant: State<'_, Assistant>,
+    provider: Provider,
+) -> Result<SettingsView, String> {
+    let result = store.remove_key(provider);
+    // The key may be gone even if something after that failed.
+    assistant.review(|sent| store.stop_reason(sent));
+    result
 }
 
 #[tauri::command]
@@ -91,24 +104,40 @@ pub fn run() {
         })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            let store = Arc::new(Store::load(&data_dir)?);
+            let store = Arc::new(Store::load(&data_dir));
             app.manage(store.clone());
             let handle = app.handle().clone();
             let assistant = Assistant::new(move |state| {
                 let _ = handle.emit("assistant-changed", state);
             });
             app.manage(assistant.clone());
-            let code = pairing::load_or_create(&data_dir)?;
+            // Without a code nothing may connect, so the server is not started.
+            let (code, pairing_error) = match pairing::load_or_create(&data_dir) {
+                Ok(code) => (code, None),
+                Err(e) => {
+                    let message = format!(
+                        "Can't read or create the pairing code in {}: {e}. The browser \
+                         extension can't connect until you fix it and restart the app.",
+                        data_dir.display()
+                    );
+                    (String::new(), Some(message))
+                }
+            };
             let handle = app.handle().clone();
             let bridge = Bridge::new(
                 code,
                 move |state| {
                     let _ = handle.emit("bridge-changed", state);
                 },
-                move |page| assistant.ask(page, store.target()),
+                move |page| assistant.ask(page, || store.target()),
             );
             app.manage(bridge.clone());
-            tauri::async_runtime::spawn(bridge.run());
+            match pairing_error {
+                Some(message) => bridge.fail(message),
+                None => {
+                    tauri::async_runtime::spawn(bridge.run());
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

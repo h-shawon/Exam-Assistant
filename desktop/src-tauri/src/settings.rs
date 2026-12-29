@@ -118,36 +118,59 @@ struct ProviderView {
 pub struct Store {
     path: PathBuf,
     settings: Mutex<Settings>,
-    /// Set if the saved file could not be read at startup.
-    warning: Option<String>,
+    /// Set if the saved file could not be used at startup.
+    warning: Mutex<Option<String>>,
+    /// Why the file can't be read. It is then left alone and nothing is saved.
+    unreadable: Option<String>,
+}
+
+/// What a running request was started with.
+pub struct Sent {
+    pub provider: Provider,
+    pub address: String,
+    pub with_key: bool,
 }
 
 impl Store {
     /// Reads the settings in `dir`. A damaged file is moved aside, not deleted.
-    pub fn load(dir: &Path) -> io::Result<Self> {
+    /// A file that can't be read is left as it is, and the reason is kept.
+    pub fn load(dir: &Path) -> Self {
         let path = dir.join(FILE);
-        let mut warning = None;
-        let settings = match fs::read(&path) {
+        let (mut settings, mut warning, mut unreadable) = (Settings::default(), None, None);
+        let failed = |e: io::Error| {
+            format!(
+                "Can't read the settings file {}: {e}. It was left as it is, and nothing \
+                 can be saved until you fix it and restart the app.",
+                path.display()
+            )
+        };
+        match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(settings) => settings,
+                Ok(saved) => settings = saved,
                 Err(_) => {
                     let aside = path.with_extension("json.damaged");
-                    fs::rename(&path, &aside)?;
-                    warning = Some(format!(
-                        "The saved settings were damaged, so they were moved to {}.",
-                        aside.display()
-                    ));
-                    Settings::default()
+                    match fs::rename(&path, &aside) {
+                        Ok(()) => {
+                            warning = Some(format!(
+                                "The saved settings were damaged, so they were moved to {}. \
+                                 That file may contain API keys. Removing a saved key also \
+                                 deletes it.",
+                                aside.display()
+                            ));
+                        }
+                        Err(e) => unreadable = Some(failed(e)),
+                    }
                 }
             },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
-            Err(e) => return Err(e),
-        };
-        Ok(Self {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => unreadable = Some(failed(e)),
+        }
+        Self {
             path,
             settings: Mutex::new(settings),
-            warning,
-        })
+            warning: Mutex::new(warning.or_else(|| unreadable.clone())),
+            unreadable,
+        }
     }
 
     pub fn view(&self) -> SettingsView {
@@ -172,12 +195,13 @@ impl Store {
             provider: settings.provider,
             providers,
             custom_address: settings.custom_address.clone(),
-            warning: self.warning.clone(),
+            warning: self.warning.lock().unwrap().clone(),
         }
     }
 
     /// Where to reach a provider and with which key, from what is saved.
     pub fn connection(&self, provider: Provider) -> Result<(String, Option<String>), String> {
+        self.readable()?;
         let settings = self.settings.lock().unwrap();
         let key = settings.providers.get(&provider).and_then(|e| e.key.clone());
         Self::reach(&settings, provider, key)
@@ -188,6 +212,13 @@ impl Store {
         provider: Provider,
         key: Option<String>,
     ) -> Result<(String, Option<String>), String> {
+        // Keys are letters, digits and punctuation. Anything else is a bad paste.
+        if key.as_ref().is_some_and(|k| !k.bytes().all(|b| b.is_ascii_graphic())) {
+            return Err(
+                "The API key contains characters that aren't allowed. Paste it again in Settings."
+                    .into(),
+            );
+        }
         let address = match provider.address() {
             Some(_) if key.is_none() => {
                 return Err(format!(
@@ -206,6 +237,7 @@ impl Store {
 
     /// Where to send a page: the selected provider and its model.
     pub fn target(&self) -> Result<Target, String> {
+        self.readable()?;
         let settings = self.settings.lock().unwrap();
         let provider = settings.provider;
         let entry = settings.providers.get(&provider);
@@ -221,6 +253,27 @@ impl Store {
             key,
             model,
         })
+    }
+
+    fn readable(&self) -> Result<(), String> {
+        match &self.unreadable {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// Why a running request should stop, given what is saved now.
+    pub fn stop_reason(&self, sent: &Sent) -> Option<&'static str> {
+        let settings = self.settings.lock().unwrap();
+        let address = sent.provider.address().unwrap_or(&settings.custom_address);
+        let entry = settings.providers.get(&sent.provider);
+        if settings.provider != sent.provider || address != sent.address {
+            Some("Stopped because the provider was changed.")
+        } else if sent.with_key && entry.is_none_or(|e| e.key.is_none()) {
+            Some("Stopped because its API key was removed.")
+        } else {
+            None
+        }
     }
 
     /// Saves the input and selects its provider. Nothing changes on an error.
@@ -255,15 +308,39 @@ impl Store {
         if let Some(entry) = next.providers.get_mut(&provider) {
             entry.key = None;
         }
-        self.commit(&mut saved, next)
+        self.commit(&mut saved, next)?;
+        // A damaged file that was set aside may still hold the key.
+        let damaged = self.path.with_extension("json.damaged");
+        match fs::remove_file(&damaged) {
+            Ok(()) => *self.warning.lock().unwrap() = None,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "Removed the key, but can't delete {}, which may hold it: {e}",
+                    damaged.display()
+                ));
+            }
+        }
+        Ok(self.view_of(&saved))
     }
 
     /// Writes `next` to the file and only then makes it current.
     fn commit(&self, saved: &mut Settings, next: Settings) -> Result<SettingsView, String> {
+        self.readable()?;
         write(&self.path, &next).map_err(|e| format!("Can't save the settings: {e}"))?;
         *saved = next;
         Ok(self.view_of(saved))
     }
+}
+
+/// Whether the address is this computer: localhost, 127.0.0.1 or [::1].
+pub fn on_this_computer(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|url| match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => ip.octets() == [127, 0, 0, 1],
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    })
 }
 
 /// Returns the address in a standard form if a key may be sent to it.
@@ -274,13 +351,7 @@ fn check_address(input: &str) -> Result<String, String> {
     }
     let url = Url::parse(input)
         .map_err(|_| "That is not a full address, such as https://example.com/v1.")?;
-    let local = match url.host() {
-        Some(Host::Domain(domain)) => domain == "localhost",
-        Some(Host::Ipv4(ip)) => ip.octets() == [127, 0, 0, 1],
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    if !(url.scheme() == "https" || url.scheme() == "http" && local) {
+    if !(url.scheme() == "https" || url.scheme() == "http" && on_this_computer(input)) {
         return Err("The address must use https, unless it is on this computer.".into());
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -353,14 +424,14 @@ mod tests {
     #[test]
     fn keeps_a_key_and_model_for_each_provider() {
         let dir = Dir::new("per-provider");
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         store.save(input(Provider::OpenAi, "a", "key-a", "")).unwrap();
         store.save(input(Provider::Groq, "b", "key-b", "")).unwrap();
         store.save(input(Provider::DeepSeek, "d", "key-d", "")).unwrap();
         // An empty key field keeps the saved key.
         store.save(input(Provider::OpenAi, "c", "", "")).unwrap();
 
-        let reloaded = Store::load(&dir.0).unwrap();
+        let reloaded = Store::load(&dir.0);
         assert_eq!(key(&reloaded, Provider::OpenAi).as_deref(), Some("key-a"));
         assert_eq!(key(&reloaded, Provider::Groq).as_deref(), Some("key-b"));
         assert_eq!(key(&reloaded, Provider::DeepSeek).as_deref(), Some("key-d"));
@@ -374,7 +445,7 @@ mod tests {
     #[test]
     fn connects_only_with_what_is_saved() {
         let dir = Dir::new("connection");
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         assert!(store.connection(Provider::OpenAi).is_err());
         assert!(store.connection(Provider::Custom).is_err());
 
@@ -392,7 +463,7 @@ mod tests {
     #[test]
     fn says_what_is_missing_before_a_page_can_be_sent() {
         let dir = Dir::new("target");
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         let error = |store: &Store| store.target().err().unwrap();
         assert!(error(&store).starts_with("No API key is saved for Claude."));
         store.save(input(Provider::Claude, "", "k", "")).unwrap();
@@ -406,7 +477,7 @@ mod tests {
     #[test]
     fn removes_the_key_of_one_provider_only() {
         let dir = Dir::new("remove");
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         let address = "https://one.example/v1";
         store.save(input(Provider::Custom, "c", "key-c", address)).unwrap();
         store.save(input(Provider::DeepSeek, "d", "key-d", "")).unwrap();
@@ -416,7 +487,7 @@ mod tests {
         // Removing a key that was never saved is not an error.
         store.remove_key(Provider::Claude).unwrap();
 
-        let reloaded = Store::load(&dir.0).unwrap();
+        let reloaded = Store::load(&dir.0);
         assert_eq!(key(&reloaded, Provider::DeepSeek), None);
         assert_eq!(key(&reloaded, Provider::Groq).as_deref(), Some("key-g"));
         assert_eq!(key(&reloaded, Provider::Custom).as_deref(), Some("key-c"));
@@ -440,7 +511,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         }
 
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         store.save(input(Provider::OpenAi, "m", "k", "")).unwrap();
 
         let mode = fs::metadata(dir.0.join(FILE)).unwrap().permissions().mode();
@@ -451,7 +522,7 @@ mod tests {
     #[test]
     fn sends_no_key_to_the_window() {
         let dir = Dir::new("view");
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         let saved = store
             .save(input(Provider::Claude, "m", "very-secret-key", ""))
             .unwrap();
@@ -466,7 +537,7 @@ mod tests {
     #[test]
     fn forgets_the_custom_key_when_the_address_changes() {
         let dir = Dir::new("address");
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         let first = "https://one.example/v1";
         store.save(input(Provider::Custom, "m", "key-1", first)).unwrap();
         store.save(input(Provider::OpenAi, "m", "key-o", "")).unwrap();
@@ -515,7 +586,7 @@ mod tests {
     #[test]
     fn a_refused_save_changes_nothing() {
         let dir = Dir::new("refused");
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         let bad = input(Provider::Custom, "m", "k", "http://example.com");
         assert!(store.save(bad).is_err());
         assert!(store.settings.lock().unwrap().provider == Provider::Claude);
@@ -528,9 +599,75 @@ mod tests {
         fs::create_dir_all(&dir.0).unwrap();
         fs::write(dir.0.join(FILE), "not json").unwrap();
 
-        let store = Store::load(&dir.0).unwrap();
+        let store = Store::load(&dir.0);
         assert!(store.view().warning.is_some());
         let aside = fs::read_to_string(dir.0.join("settings.json.damaged")).unwrap();
         assert_eq!(aside, "not json");
+    }
+
+    #[test]
+    fn leaves_a_file_that_it_cannot_read() {
+        let dir = Dir::new("unreadable");
+        // Reading a folder fails, even for root.
+        fs::create_dir_all(dir.0.join(FILE)).unwrap();
+        let store = Store::load(&dir.0);
+        let reason = store.view().warning.unwrap();
+        assert!(reason.starts_with("Can't read the settings file"), "{reason}");
+        assert_eq!(store.target().err().unwrap(), reason);
+        let save = store.save(input(Provider::Claude, "m", "k", ""));
+        assert_eq!(save.unwrap_err(), reason);
+        assert_eq!(store.remove_key(Provider::Claude).unwrap_err(), reason);
+        assert!(dir.0.join(FILE).is_dir());
+    }
+
+    #[test]
+    fn removing_a_key_also_deletes_the_damaged_copy() {
+        let dir = Dir::new("damaged-copy");
+        fs::create_dir_all(&dir.0).unwrap();
+        fs::write(dir.0.join(FILE), "{ sk-old").unwrap();
+        let store = Store::load(&dir.0);
+        let damaged = dir.0.join("settings.json.damaged");
+        assert!(store.view().warning.unwrap().contains("may contain API keys"));
+        store.save(input(Provider::Claude, "m", "k", "")).unwrap();
+        assert!(damaged.exists(), "saving keeps the copy");
+        let view = store.remove_key(Provider::Claude).unwrap();
+        assert!(!damaged.exists());
+        assert!(view.warning.is_none());
+    }
+
+    #[test]
+    fn says_when_a_running_request_should_stop() {
+        let dir = Dir::new("stop");
+        let store = Store::load(&dir.0);
+        store.save(input(Provider::Claude, "m", "k", "")).unwrap();
+        let target = store.target().unwrap();
+        let sent = Sent {
+            provider: target.provider,
+            address: target.address,
+            with_key: true,
+        };
+        assert_eq!(store.stop_reason(&sent), None);
+        store.save(input(Provider::Claude, "other", "k2", "")).unwrap();
+        assert_eq!(store.stop_reason(&sent), None);
+        store.remove_key(Provider::OpenAi).unwrap();
+        assert_eq!(store.stop_reason(&sent), None);
+        store.remove_key(Provider::Claude).unwrap();
+        assert!(store.stop_reason(&sent).unwrap().contains("key was removed"));
+        store.save(input(Provider::OpenAi, "m", "k", "")).unwrap();
+        assert!(store.stop_reason(&sent).unwrap().contains("provider was changed"));
+    }
+
+    #[test]
+    fn refuses_a_key_with_characters_that_are_not_allowed() {
+        let dir = Dir::new("characters");
+        let store = Store::load(&dir.0);
+        for key in ["sk-one\ntwo", "sk-one two", "sk-\u{e9}", "sk-\u{200b}x"] {
+            store.save(input(Provider::Claude, "m", key, "")).unwrap();
+            let asking = store.target().err().unwrap();
+            let listing = store.connection(Provider::Claude).unwrap_err();
+            assert!(asking.contains("characters that aren't allowed"), "{asking}");
+            assert_eq!(asking, listing);
+            assert!(!asking.contains("sk-"));
+        }
     }
 }

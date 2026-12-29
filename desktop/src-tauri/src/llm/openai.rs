@@ -6,6 +6,8 @@ use reqwest::{Client, ClientBuilder, RequestBuilder, Response, redirect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::settings::on_this_computer;
+
 use super::{
     Answers, CUT_OFF, DECLINED, INSTRUCTIONS, INTERRUPTED, SILENT, TIMED_OUT, TIMEOUT, Target,
     UNREACHABLE, WRONG_FORM, reported_error, status_error,
@@ -26,7 +28,7 @@ struct Model {
 }
 
 pub async fn list_models(address: &str, key: Option<&str>) -> Result<Vec<String>, String> {
-    let client = build(Client::builder().timeout(TIMEOUT))?;
+    let client = build(Client::builder().timeout(TIMEOUT), address)?;
     let request = client.get(format!("{address}/models"));
     let response = send(request, key).await.map_err(|e| e.message())?;
     let list: ModelList = response
@@ -47,7 +49,7 @@ pub async fn ask(target: &Target, message: &str, silence: Duration) -> Result<An
         "stream": true,
     });
     // A limit on each wait, not on the whole reply.
-    let request = build(Client::builder().read_timeout(silence))?
+    let request = build(Client::builder().read_timeout(silence), &target.address)?
         .post(format!("{}/chat/completions", target.address))
         .json(&body);
     let key = target.key.as_deref();
@@ -58,7 +60,11 @@ pub async fn ask(target: &Target, message: &str, silence: Duration) -> Result<An
     read_response(response, key).await
 }
 
-fn build(builder: ClientBuilder) -> Result<Client, String> {
+fn build(mut builder: ClientBuilder, address: &str) -> Result<Client, String> {
+    // A proxy would get the key in plain text from a request to this computer.
+    if on_this_computer(address) {
+        builder = builder.no_proxy();
+    }
     // A redirect could carry the key or the page to another service.
     builder
         .redirect(redirect::Policy::none())

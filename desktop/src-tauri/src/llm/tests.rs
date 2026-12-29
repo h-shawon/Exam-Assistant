@@ -439,3 +439,79 @@ async fn explains_each_claude_failure() {
     let error = ask(&claude("http://127.0.0.1:1"), &page("T")).await;
     assert_eq!(error.unwrap_err(), UNREACHABLE);
 }
+
+/// Answers every request with a list of one model, and returns its port.
+async fn model_server(bind: &str, model: &str) -> u16 {
+    let listener = TcpListener::bind(bind).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Complete enough for both the OpenAI form and Claude's.
+    let body = json!({
+        "data": [{
+            "type": "model",
+            "id": model,
+            "display_name": model,
+            "created_at": "2025-01-01T00:00:00Z",
+        }],
+        "has_more": false,
+        "first_id": model,
+        "last_id": model,
+    })
+    .to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer).await;
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn never_sends_a_local_request_through_a_proxy() {
+    let proxy = format!(
+        "http://127.0.0.1:{}",
+        model_server("127.0.0.1:0", "via-proxy").await
+    );
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", "llm::tests::behind_a_proxy", "--ignored"]);
+    for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY"] {
+        child.env(name, &proxy);
+    }
+    child.env_remove("NO_PROXY").env_remove("no_proxy");
+    let output = tokio::task::spawn_blocking(move || child.output().unwrap())
+        .await
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("1 passed"), "{report}");
+}
+
+#[tokio::test]
+#[ignore = "run by never_sends_a_local_request_through_a_proxy, with a proxy set"]
+async fn behind_a_proxy() {
+    let list = |address: String| async move {
+        list_models(Provider::Custom, &address, Some("k")).await
+    };
+    // Another computer is still reached through the proxy.
+    let remote = list("http://example.invalid/v1".into()).await;
+    assert_eq!(remote.unwrap(), ["via-proxy"]);
+
+    let v4 = model_server("127.0.0.1:0", "direct").await;
+    let v6 = model_server("[::1]:0", "direct").await;
+    for address in [
+        format!("http://127.0.0.1:{v4}"),
+        format!("http://localhost:{v4}"),
+        format!("http://[::1]:{v6}"),
+    ] {
+        assert_eq!(list(address.clone()).await.unwrap(), ["direct"], "{address}");
+        let claude = list_models(Provider::Claude, &address, Some("k")).await;
+        assert_eq!(claude.unwrap(), ["direct"], "{address}");
+    }
+}

@@ -103,11 +103,16 @@ impl Bridge {
         (self.on_change)(&state);
     }
 
+    /// Shows why the bridge can't work.
+    pub fn fail(&self, message: String) {
+        self.update(|s| s.error = Some(message));
+    }
+
     /// Listens on `PORT` until the app exits.
     pub async fn run(self) {
         match TcpListener::bind(("127.0.0.1", PORT)).await {
             Ok(listener) => self.serve(listener).await,
-            Err(e) => self.update(|s| s.error = Some(format!("Can't listen on port {PORT}: {e}"))),
+            Err(e) => self.fail(format!("Can't listen on port {PORT}: {e}")),
         }
     }
 

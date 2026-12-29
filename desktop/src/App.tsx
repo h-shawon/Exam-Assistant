@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import Settings, { type SettingsView } from "./Settings";
+import Settings from "./Settings";
 import "./App.css";
 
 // Mirrors BridgeState in src-tauri/src/bridge.rs.
@@ -181,10 +181,9 @@ function MainWindow() {
   const [setupOpen, setSetupOpen] = useState(false);
   const wasReady = useRef<boolean | null>(null);
 
-  // Closes the section when a provider and model become saved, and opens it
-  // while they are missing. Otherwise it stays as the user left it.
-  const onSettings = useCallback((view: SettingsView) => {
-    const ready = !!view.providers.find((p) => p.id === view.provider)?.model;
+  // Closes the section when the saved provider and model start to work, and
+  // opens it when they don't. Otherwise it stays as the user left it.
+  const onReady = useCallback((ready: boolean) => {
     if (ready !== wasReady.current) setSetupOpen(!ready);
     wasReady.current = ready;
   }, []);
@@ -209,7 +208,7 @@ function MainWindow() {
             Paste this into the extension once to pair it.
           </dd>
         </dl>
-        <Settings onView={onSettings} />
+        <Settings onReady={onReady} />
       </details>
     </main>
   );
