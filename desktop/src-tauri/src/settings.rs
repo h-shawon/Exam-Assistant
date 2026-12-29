@@ -24,16 +24,18 @@ pub enum Provider {
     Gemini,
     OpenRouter,
     Groq,
+    DeepSeek,
     Custom,
 }
 
 impl Provider {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Claude,
         Self::OpenAi,
         Self::Gemini,
         Self::OpenRouter,
         Self::Groq,
+        Self::DeepSeek,
         Self::Custom,
     ];
 
@@ -44,6 +46,7 @@ impl Provider {
             Self::Gemini => "Gemini",
             Self::OpenRouter => "OpenRouter",
             Self::Groq => "Groq",
+            Self::DeepSeek => "DeepSeek",
             Self::Custom => "Other (OpenAI-compatible)",
         }
     }
@@ -56,6 +59,7 @@ impl Provider {
             Self::Gemini => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
             Self::OpenRouter => Some("https://openrouter.ai/api/v1"),
             Self::Groq => Some("https://api.groq.com/openai/v1"),
+            Self::DeepSeek => Some("https://api.deepseek.com"),
             Self::Custom => None,
         }
     }
@@ -192,9 +196,24 @@ impl Store {
             entry.key = Some(key.to_owned());
         }
 
+        self.commit(&mut saved, next)
+    }
+
+    /// Deletes the saved key of one provider and leaves everything else.
+    pub fn remove_key(&self, provider: Provider) -> Result<SettingsView, String> {
+        let mut saved = self.settings.lock().unwrap();
+        let mut next = saved.clone();
+        if let Some(entry) = next.providers.get_mut(&provider) {
+            entry.key = None;
+        }
+        self.commit(&mut saved, next)
+    }
+
+    /// Writes `next` to the file and only then makes it current.
+    fn commit(&self, saved: &mut Settings, next: Settings) -> Result<SettingsView, String> {
         write(&self.path, &next).map_err(|e| format!("Can't save the settings: {e}"))?;
         *saved = next;
-        Ok(self.view_of(&saved))
+        Ok(self.view_of(saved))
     }
 }
 
@@ -288,16 +307,42 @@ mod tests {
         let store = Store::load(&dir.0).unwrap();
         store.save(input(Provider::OpenAi, "a", "key-a", "")).unwrap();
         store.save(input(Provider::Groq, "b", "key-b", "")).unwrap();
+        store.save(input(Provider::DeepSeek, "d", "key-d", "")).unwrap();
         // An empty key field keeps the saved key.
         store.save(input(Provider::OpenAi, "c", "", "")).unwrap();
 
         let reloaded = Store::load(&dir.0).unwrap();
         assert_eq!(key(&reloaded, Provider::OpenAi).as_deref(), Some("key-a"));
         assert_eq!(key(&reloaded, Provider::Groq).as_deref(), Some("key-b"));
+        assert_eq!(key(&reloaded, Provider::DeepSeek).as_deref(), Some("key-d"));
         let settings = reloaded.settings.lock().unwrap();
         assert!(settings.provider == Provider::OpenAi);
         assert_eq!(settings.providers[&Provider::OpenAi].model, "c");
         assert_eq!(settings.providers[&Provider::Groq].model, "b");
+        assert_eq!(settings.providers[&Provider::DeepSeek].model, "d");
+    }
+
+    #[test]
+    fn removes_the_key_of_one_provider_only() {
+        let dir = Dir::new("remove");
+        let store = Store::load(&dir.0).unwrap();
+        let address = "https://one.example/v1";
+        store.save(input(Provider::Custom, "c", "key-c", address)).unwrap();
+        store.save(input(Provider::DeepSeek, "d", "key-d", "")).unwrap();
+        store.save(input(Provider::Groq, "g", "key-g", "")).unwrap();
+
+        store.remove_key(Provider::DeepSeek).unwrap();
+        // Removing a key that was never saved is not an error.
+        store.remove_key(Provider::Claude).unwrap();
+
+        let reloaded = Store::load(&dir.0).unwrap();
+        assert_eq!(key(&reloaded, Provider::DeepSeek), None);
+        assert_eq!(key(&reloaded, Provider::Groq).as_deref(), Some("key-g"));
+        assert_eq!(key(&reloaded, Provider::Custom).as_deref(), Some("key-c"));
+        let settings = reloaded.settings.lock().unwrap();
+        assert!(settings.provider == Provider::Groq);
+        assert_eq!(settings.providers[&Provider::DeepSeek].model, "d");
+        assert_eq!(settings.custom_address, address);
     }
 
     #[cfg(unix)]

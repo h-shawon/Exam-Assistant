@@ -68,6 +68,21 @@ export default function Settings() {
     }
   }
 
+  async function removeKey() {
+    setSaving(true);
+    setMessage(null);
+    try {
+      // Only the saved state changes, so unsaved edits stay in the form.
+      setView(await invoke<SettingsView>("remove_key", { provider }));
+      setKey("");
+      setMessage({ error: false, text: `Removed the ${selected.name} key.` });
+    } catch (error) {
+      setMessage({ error: true, text: String(error) });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   let keyHint = selected.hasKey ? "A key is saved. Leave empty to keep it." : "No key is saved.";
   if (custom) {
     keyHint += " The key is optional. Changing the address forgets the saved key.";
@@ -80,7 +95,7 @@ export default function Settings() {
       <form onSubmit={save}>
         <label>
           Provider
-          <select value={provider} onChange={(e) => choose(e.target.value)}>
+          <select value={provider} disabled={saving} onChange={(e) => choose(e.target.value)}>
             {view.providers.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -125,7 +140,14 @@ export default function Settings() {
         <p className="hint" id="key-hint">
           {keyHint}
         </p>
-        <button disabled={saving}>Save</button>
+        <div className="buttons">
+          <button disabled={saving}>Save</button>
+          {selected.hasKey && (
+            <button type="button" disabled={saving} onClick={removeKey}>
+              Remove key
+            </button>
+          )}
+        </div>
         {message && <p role={message.error ? "alert" : "status"}>{message.text}</p>}
       </form>
     </section>

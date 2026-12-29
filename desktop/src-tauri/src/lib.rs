@@ -5,7 +5,7 @@ mod settings;
 use tauri::{Emitter, Manager, State};
 
 use bridge::{Bridge, BridgeState};
-use settings::{SettingsInput, SettingsView, Store};
+use settings::{Provider, SettingsInput, SettingsView, Store};
 
 #[tauri::command]
 fn bridge_state(bridge: State<'_, Bridge>) -> BridgeState {
@@ -20,6 +20,11 @@ fn get_settings(store: State<'_, Store>) -> SettingsView {
 #[tauri::command]
 fn save_settings(store: State<'_, Store>, input: SettingsInput) -> Result<SettingsView, String> {
     store.save(input)
+}
+
+#[tauri::command]
+fn remove_key(store: State<'_, Store>, provider: Provider) -> Result<SettingsView, String> {
+    store.remove_key(provider)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -40,7 +45,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bridge_state,
             get_settings,
-            save_settings
+            save_settings,
+            remove_key
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

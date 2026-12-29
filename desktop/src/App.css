@@ -58,3 +58,8 @@ form select {
   opacity: 0.75;
   overflow-wrap: anywhere;
 }
+
+.buttons {
+  display: flex;
+  gap: 0.5rem;
+}
