@@ -2,13 +2,13 @@
 
 use std::time::Duration;
 
-use reqwest::{Client, RequestBuilder, redirect};
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response, redirect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Answers, CUT_OFF, DECLINED, INSTRUCTIONS, TIMED_OUT, TIMEOUT, Target, UNREACHABLE, WRONG_FORM,
-    status_error,
+    Answers, CUT_OFF, DECLINED, INSTRUCTIONS, INTERRUPTED, SILENT, TIMED_OUT, TIMEOUT, Target,
+    UNREACHABLE, WRONG_FORM, reported_error, status_error,
 };
 
 /// Not every service can force JSON, so the instructions describe it.
@@ -26,66 +26,204 @@ struct Model {
 }
 
 pub async fn list_models(address: &str, key: Option<&str>) -> Result<Vec<String>, String> {
-    let request = client(TIMEOUT)?.get(format!("{address}/models"));
-    let list: ModelList = serde_json::from_value(send(request, key).await?)
-        .map_err(|_| WRONG_FORM.to_owned())?;
+    let client = build(Client::builder().timeout(TIMEOUT))?;
+    let request = client.get(format!("{address}/models"));
+    let response = send(request, key).await.map_err(|e| e.message())?;
+    let list: ModelList = response
+        .json()
+        .await
+        .map_err(|e| Failure::from(e).message())?;
     Ok(list.data.into_iter().map(|model| model.id).collect())
 }
 
-pub async fn ask(target: &Target, message: &str, timeout: Duration) -> Result<Answers, String> {
-    // Only these two fields: some models reject any extra setting.
+pub async fn ask(target: &Target, message: &str, silence: Duration) -> Result<Answers, String> {
+    // Nothing else: some models reject any extra setting.
     let body = json!({
         "model": target.model,
         "messages": [
             { "role": "system", "content": format!("{INSTRUCTIONS}\n\n{JSON_FORM}") },
             { "role": "user", "content": message },
         ],
+        "stream": true,
     });
-    let request = client(timeout)?
+    // A limit on each wait, not on the whole reply.
+    let request = build(Client::builder().read_timeout(silence))?
         .post(format!("{}/chat/completions", target.address))
         .json(&body);
     let key = target.key.as_deref();
-    read_reply(&send(request, key).await?, key)
+    let response = send(request, key).await.map_err(|e| match e {
+        Failure::Timeout => SILENT.into(),
+        e => e.message(),
+    })?;
+    read_response(response, key).await
 }
 
-fn client(timeout: Duration) -> Result<Client, String> {
+fn build(builder: ClientBuilder) -> Result<Client, String> {
     // A redirect could carry the key or the page to another service.
-    Client::builder()
-        .timeout(timeout)
+    builder
         .redirect(redirect::Policy::none())
         .build()
         .map_err(|e| format!("Can't set up the connection: {e}"))
 }
 
-/// Sends a request with the key, if there is one, and returns the JSON reply.
-async fn send(mut request: RequestBuilder, key: Option<&str>) -> Result<Value, String> {
+/// Why a request got no successful response.
+enum Failure {
+    Timeout,
+    Unreachable,
+    Other(String),
+}
+
+impl Failure {
+    fn message(self) -> String {
+        match self {
+            Self::Timeout => TIMED_OUT.into(),
+            Self::Unreachable => UNREACHABLE.into(),
+            Self::Other(message) => message,
+        }
+    }
+}
+
+impl From<reqwest::Error> for Failure {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else if error.is_decode() {
+            Self::Other(WRONG_FORM.into())
+        } else {
+            Self::Unreachable
+        }
+    }
+}
+
+/// Sends a request with the key, if there is one, and checks the status.
+async fn send(mut request: RequestBuilder, key: Option<&str>) -> Result<Response, Failure> {
     if let Some(key) = key {
         request = request.bearer_auth(key);
     }
-    let response = request.send().await.map_err(explain)?;
+    let response = request.send().await?;
     let status = response.status();
     if !status.is_success() {
         let body = response.json::<Value>().await.ok();
         let detail = body.as_ref().and_then(error_text);
-        return Err(status_error(status.as_u16(), detail, key));
+        return Err(Failure::Other(status_error(status.as_u16(), detail, key)));
     }
-    response.json().await.map_err(explain)
+    Ok(response)
+}
+
+/// The parts of a streamed reply.
+#[derive(Default)]
+struct Streamed {
+    content: String,
+    refusal: String,
+    finish: Option<String>,
+    done: bool,
+    /// Whether anything looked like server-sent events.
+    events: bool,
+}
+
+impl Streamed {
+    /// Takes one line of server-sent events. Comments such as keep-alives,
+    /// other fields and reasoning are skipped.
+    fn line(&mut self, line: &[u8], key: Option<&str>) -> Result<(), String> {
+        let field = [&b":"[..], b"event:", b"data:"];
+        self.events |= field.iter().any(|start| line.starts_with(start));
+        let Some(data) = line.strip_prefix(b"data:") else {
+            return Ok(());
+        };
+        let data = data.trim_ascii();
+        if data == b"[DONE]" {
+            self.done = true;
+        }
+        if self.done || data.is_empty() {
+            return Ok(());
+        }
+        let chunk: Value = serde_json::from_slice(data).map_err(|_| WRONG_FORM.to_owned())?;
+        if !chunk["error"].is_null() {
+            return Err(error_in(&chunk, key));
+        }
+        let choice = &chunk["choices"][0];
+        let delta = &choice["delta"];
+        self.content.push_str(delta["content"].as_str().unwrap_or_default());
+        self.refusal.push_str(delta["refusal"].as_str().unwrap_or_default());
+        if let Some(reason) = choice["finish_reason"].as_str().filter(|r| !r.is_empty()) {
+            self.finish = Some(reason.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Whether nothing more is needed.
+    fn ended(&self) -> bool {
+        self.done || self.finish.is_some()
+    }
+}
+
+/// Reads a streamed reply, or a normal one from a service that ignored the
+/// request to stream.
+async fn read_response(mut response: Response, key: Option<&str>) -> Result<Answers, String> {
+    let mut streamed = Streamed::default();
+    let mut buffer = Vec::new();
+    // Decided by the first character, because not every service labels its reply.
+    let mut normal = None;
+    while !streamed.ended() {
+        let chunk = response.chunk().await.map_err(|e| {
+            let message = if e.is_timeout() { SILENT } else { INTERRUPTED };
+            message.to_owned()
+        })?;
+        let Some(chunk) = chunk else { break };
+        buffer.extend_from_slice(&chunk);
+        if normal.is_none() {
+            normal = buffer.trim_ascii_start().first().map(|first| *first == b'{');
+        }
+        if normal == Some(false) {
+            while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = buffer.drain(..=end).collect();
+                streamed.line(line.trim_ascii_end(), key)?;
+            }
+        }
+    }
+    if normal == Some(true) {
+        let body = serde_json::from_slice(&buffer).map_err(|_| WRONG_FORM.to_owned())?;
+        return read_reply(&body, key);
+    }
+    // The last line may lack its line break, or may have arrived only in part.
+    match streamed.line(buffer.trim_ascii_end(), key) {
+        Err(error) if error != WRONG_FORM => return Err(error),
+        _ => {}
+    }
+    if !streamed.ended() {
+        let message = if streamed.events { INTERRUPTED } else { WRONG_FORM };
+        return Err(message.into());
+    }
+    finished(&streamed.content, &streamed.refusal, streamed.finish.as_deref())
 }
 
 fn read_reply(body: &Value, key: Option<&str>) -> Result<Answers, String> {
     let Some(choice) = body.pointer("/choices/0") else {
         // Some services report an error with a success status.
-        return Err(match error_text(body) {
-            Some(detail) => status_error(200, Some(detail), key),
-            None => WRONG_FORM.into(),
+        return Err(match body["error"].is_null() {
+            false => error_in(body, key),
+            true => WRONG_FORM.into(),
         });
     };
     let message = &choice["message"];
-    if message["refusal"].as_str().is_some_and(|r| !r.is_empty()) {
+    finished(
+        message["content"].as_str().unwrap_or_default(),
+        message["refusal"].as_str().unwrap_or_default(),
+        choice["finish_reason"].as_str(),
+    )
+}
+
+fn error_in(body: &Value, key: Option<&str>) -> String {
+    let code = body["error"]["code"].as_u64().and_then(|c| u16::try_from(c).ok());
+    reported_error(code, error_text(body), key)
+}
+
+fn finished(content: &str, refusal: &str, finish: Option<&str>) -> Result<Answers, String> {
+    if !refusal.is_empty() {
         return Err(DECLINED.into());
     }
     // Gemini doesn't document its reasons, so an unknown one is not an error.
-    match choice["finish_reason"].as_str() {
+    match finish {
         Some("length") => return Err(CUT_OFF.into()),
         Some("content_filter") => return Err(DECLINED.into()),
         Some("insufficient_system_resource") => {
@@ -96,10 +234,7 @@ fn read_reply(body: &Value, key: Option<&str>) -> Result<Answers, String> {
         }
         _ => {}
     }
-    message["content"]
-        .as_str()
-        .and_then(find_answers)
-        .ok_or_else(|| WRONG_FORM.into())
+    find_answers(content).ok_or_else(|| WRONG_FORM.into())
 }
 
 /// Finds the JSON object in a reply that may hold reasoning, code fences or
@@ -126,14 +261,4 @@ fn find_answers(text: &str) -> Option<Answers> {
 fn error_text(body: &Value) -> Option<&str> {
     let error = body.get(0).unwrap_or(body).get("error")?;
     error.get("message").unwrap_or(error).as_str()
-}
-
-fn explain(error: reqwest::Error) -> String {
-    if error.is_timeout() {
-        TIMED_OUT.into()
-    } else if error.is_decode() {
-        WRONG_FORM.into()
-    } else {
-        UNREACHABLE.into()
-    }
 }

@@ -1,6 +1,7 @@
 //! What the app is doing with the latest page.
 
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tokio::task::AbortHandle;
@@ -13,7 +14,10 @@ use crate::llm::{self, Answers, Target};
 pub enum Status {
     #[default]
     Waiting,
-    Thinking,
+    Thinking {
+        /// When the request started, in milliseconds since 1970.
+        since: u64,
+    },
     Answered(Answers),
     Failed {
         message: String,
@@ -66,7 +70,7 @@ impl Assistant {
         }
         inner.state = AssistantState {
             page: Some(page.clone()),
-            status: Status::Thinking,
+            status: Status::Thinking { since: now() },
         };
         match target {
             Ok(target) => {
@@ -80,6 +84,21 @@ impl Assistant {
             }
             Err(message) => inner.state.status = Status::Failed { message },
         }
+        (self.on_change)(&inner.state);
+    }
+
+    /// Stops the request that is running, if there is one.
+    pub fn cancel(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(request) = inner.request.take() else {
+            return;
+        };
+        request.abort();
+        // The task may be past the point where aborting stops it.
+        inner.number += 1;
+        inner.state.status = Status::Failed {
+            message: "You cancelled the request.".into(),
+        };
         (self.on_change)(&inner.state);
     }
 
@@ -98,6 +117,11 @@ impl Assistant {
     }
 }
 
+fn now() -> u64 {
+    let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    since_1970.as_millis() as u64
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -109,7 +133,7 @@ mod tests {
 
     async fn settled(assistant: &Assistant) -> AssistantState {
         tokio::time::timeout(Duration::from_secs(5), async {
-            while assistant.state().status == Status::Thinking {
+            while matches!(assistant.state().status, Status::Thinking { .. }) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -130,7 +154,9 @@ mod tests {
 
         let answered = Status::Answered(Answers { questions: vec![] });
         assert_eq!(state.status, answered);
-        assert_eq!(*seen.lock().unwrap(), [Status::Thinking, answered]);
+        let seen = seen.lock().unwrap();
+        assert!(matches!(seen[0], Status::Thinking { since } if since > 0));
+        assert_eq!(seen[1..], [answered]);
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["status"], "answered");
         assert!(json["questions"].is_array());
@@ -166,6 +192,36 @@ mod tests {
             .await
             .expect("the old request should be cancelled")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_the_request_and_its_answer() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = format!("http://{}", silent.local_addr().unwrap());
+        let assistant = Assistant::new(|_| {});
+        assistant.ask(page("p"), Ok(target(&slow)));
+        let (mut stream, _) = silent.accept().await.unwrap();
+
+        assistant.cancel();
+        let message = "You cancelled the request.".to_owned();
+        let cancelled = Status::Failed { message };
+        assert_eq!(assistant.state().status, cancelled);
+        let mut sink = tokio::io::sink();
+        let closed = tokio::io::copy(&mut stream, &mut sink);
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .expect("the connection should be closed")
+            .unwrap();
+
+        assistant.finish(1, Ok(Answers { questions: vec![] }));
+        assert_eq!(assistant.state().status, cancelled);
+    }
+
+    #[tokio::test]
+    async fn cancel_does_nothing_without_a_request() {
+        let assistant = Assistant::new(|_| {});
+        assistant.cancel();
+        assert_eq!(assistant.state().status, Status::Waiting);
     }
 
     #[tokio::test]

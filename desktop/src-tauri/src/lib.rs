@@ -6,7 +6,7 @@ mod settings;
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use assistant::{Assistant, AssistantState};
 use bridge::{Bridge, BridgeState};
@@ -20,6 +20,32 @@ fn bridge_state(bridge: State<'_, Bridge>) -> BridgeState {
 #[tauri::command]
 fn assistant_state(assistant: State<'_, Assistant>) -> AssistantState {
     assistant.state()
+}
+
+#[tauri::command]
+fn cancel_request(assistant: State<'_, Assistant>) {
+    assistant.cancel();
+}
+
+/// Opens the window for a long list of answers, or brings it forward.
+/// Async, because creating a window in a sync command deadlocks on Windows.
+#[tauri::command]
+async fn show_results(app: AppHandle) -> Result<(), String> {
+    let fail = |e: tauri::Error| format!("Can't open the results window: {e}");
+    if let Some(window) = app.get_webview_window("results") {
+        window.unminimize().map_err(fail)?;
+        return window.set_focus().map_err(fail);
+    }
+    let built = WebviewWindowBuilder::new(&app, "results", WebviewUrl::default())
+        .title("Results")
+        .inner_size(700.0, 800.0)
+        .build();
+    match built {
+        // Another call opened it in the meantime.
+        Ok(_) | Err(tauri::Error::WebviewLabelAlreadyExists(_)) => Ok(()),
+        Err(tauri::Error::WindowLabelAlreadyExists(_)) => Ok(()),
+        Err(e) => Err(fail(e)),
+    }
 }
 
 #[tauri::command]
@@ -46,6 +72,13 @@ async fn list_models(store: State<'_, Arc<Store>>, provider: Provider) -> Result
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            // Without the main window there is no pairing code or settings, so
+            // closing it also closes the results.
+            if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
+        })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let store = Arc::new(Store::load(&data_dir)?);
@@ -71,6 +104,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bridge_state,
             assistant_state,
+            cancel_request,
+            show_results,
             get_settings,
             save_settings,
             remove_key,

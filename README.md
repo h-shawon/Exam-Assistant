@@ -20,7 +20,7 @@ To load the extension in Chrome, Edge or another Chromium browser (version 120 o
 2. Choose "Load unpacked" and pick `extension/dist`.
 3. Open the extension from the toolbar and paste the pairing code that the desktop app shows. You only do this once.
 
-"Answer the question on this page" then sends the title, address and text of the current tab. If you select text first, only that part is sent. The app sends the title and text to the LLM provider chosen in its Settings, and shows the questions it finds with their answers and explanations. AI answers can be wrong.
+"Answer the question on this page" then sends the title, address and text of the current tab. If you select text first, only that part is sent. The app sends the title and text to the LLM provider chosen in its Settings, and shows the questions it finds with their answers and explanations. More than three questions open in a separate results window. AI answers can be wrong.
 
 ## Layout
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import Settings from "./Settings";
 import "./App.css";
 
@@ -14,10 +15,13 @@ interface BridgeState {
 // Mirrors AssistantState in src-tauri/src/assistant.rs.
 type AssistantState = { page: { title: string; url: string } | null } & (
   | { status: "waiting" }
-  | { status: "thinking" }
+  | { status: "thinking"; since: number }
   | { status: "answered"; questions: { question: string; answer: string; explanation: string }[] }
   | { status: "failed"; message: string }
 );
+
+/** A list longer than this opens in its own window. */
+const MAX_IN_MAIN_WINDOW = 3;
 
 /** Follows a state that Rust reads with `command` and announces with `event`. */
 function useBackend<T>(command: string, event: string) {
@@ -44,9 +48,28 @@ function useBackend<T>(command: string, event: string) {
   return state;
 }
 
+function Thinking({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <>
+      <p role="status">Working on the answer…</p>
+      {/* Outside the status, so that screen readers don't announce every second. */}
+      <p>{Math.max(0, Math.floor((now - since) / 1000))} s</p>
+      <button type="button" onClick={() => invoke("cancel_request")}>
+        Cancel
+      </button>
+    </>
+  );
+}
+
 function Result({ state }: { state: AssistantState }) {
   if (state.status === "waiting") return <p>Send a page with the browser extension.</p>;
-  if (state.status === "thinking") return <p role="status">Working on the answer…</p>;
+  if (state.status === "thinking") return <Thinking key={state.since} since={state.since} />;
   if (state.status === "failed") return <p role="alert">{state.message}</p>;
   if (state.questions.length === 0) return <p role="status">No question found on this page.</p>;
   // The model's text is rendered as text, never as HTML.
@@ -65,7 +88,47 @@ function Result({ state }: { state: AssistantState }) {
   );
 }
 
-export default function App() {
+/** Stands in the main window for a list that is shown in the results window. */
+function LongResult({ state }: { state: AssistantState & { status: "answered" } }) {
+  const [error, setError] = useState<string | null>(null);
+  const open = () => invoke("show_results").then(() => setError(null), setError);
+  // Once for each new answer.
+  useEffect(() => {
+    open();
+  }, [state]);
+
+  // If the window can't be opened, the answers are still shown here.
+  if (error) {
+    return (
+      <>
+        <p role="alert">{error}</p>
+        <Result state={state} />
+      </>
+    );
+  }
+  return (
+    <>
+      <p role="status">{state.questions.length} questions, shown in the results window.</p>
+      <button type="button" onClick={open}>
+        Show results
+      </button>
+    </>
+  );
+}
+
+function ResultsWindow() {
+  const assistant = useBackend<AssistantState>("assistant_state", "assistant-changed");
+  if (!assistant) return null;
+
+  return (
+    <main>
+      <h1>{assistant.page?.title || "Results"}</h1>
+      <Result state={assistant} />
+    </main>
+  );
+}
+
+function MainWindow() {
   const bridge = useBackend<BridgeState>("bridge_state", "bridge-changed");
   const assistant = useBackend<AssistantState>("assistant_state", "assistant-changed");
   if (!bridge || !assistant) return null;
@@ -86,9 +149,17 @@ export default function App() {
       </dl>
       <section aria-labelledby="page-heading">
         <h2 id="page-heading">{assistant.page?.title || "Latest page"}</h2>
-        <Result state={assistant} />
+        {assistant.status === "answered" && assistant.questions.length > MAX_IN_MAIN_WINDOW ? (
+          <LongResult state={assistant} />
+        ) : (
+          <Result state={assistant} />
+        )}
       </section>
       <Settings />
     </main>
   );
+}
+
+export default function App() {
+  return getCurrentWindow().label === "results" ? <ResultsWindow /> : <MainWindow />;
 }

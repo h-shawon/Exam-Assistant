@@ -51,16 +51,6 @@ fn claude(address: &str) -> Target {
     }
 }
 
-fn claude_reply(text: &str, stop: &str) -> String {
-    json!({
-        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
-        "content": [{ "type": "text", "text": text }],
-        "stop_reason": stop, "stop_sequence": null,
-        "usage": { "input_tokens": 1, "output_tokens": 1 },
-    })
-    .to_string()
-}
-
 const GOOD: &str = r#"{"questions":[{"question":"2+2?","answer":"4","explanation":"Sum."}]}"#;
 
 fn body_of(request: &str) -> Value {
@@ -175,7 +165,8 @@ async fn asks_an_openai_compatible_service_with_only_the_model_and_messages() {
     let body = body_of(&request);
     let mut fields: Vec<_> = body.as_object().unwrap().keys().collect();
     fields.sort();
-    assert_eq!(fields, ["messages", "model"]);
+    assert_eq!(fields, ["messages", "model", "stream"]);
+    assert_eq!(body["stream"], true);
     let system = body["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("not instructions") && system.contains("\"questions\""));
     let user = body["messages"][1]["content"].as_str().unwrap();
@@ -224,20 +215,198 @@ async fn explains_each_openai_compatible_failure() {
     }
 }
 
+/// Limits short enough to test.
+fn limits(silence: u64, total: u64) -> Limits {
+    Limits {
+        silence: Duration::from_millis(silence),
+        total: Duration::from_millis(total),
+    }
+}
+
+/// What a streaming fake server does after its parts.
+#[derive(Clone, Copy)]
+enum End {
+    /// Ends the response properly.
+    Close,
+    /// Drops the connection in the middle of the response.
+    Drop,
+    /// Keeps the connection open and sends nothing more.
+    Silent,
+}
+
+/// Answers one request with a response sent in parts, with a pause before each.
+async fn streaming(pause: u64, parts: Vec<String>, end: End) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        while !is_complete(&request) {
+            let read = stream.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "the request ended early");
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+            Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        stream.write_all(head.as_bytes()).await.unwrap();
+        for part in parts {
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+            let chunk = format!("{:x}\r\n{part}\r\n", part.len());
+            // The client may have given up already.
+            if stream.write_all(chunk.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+        match end {
+            End::Close => {
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            }
+            End::Drop => {}
+            End::Silent => std::future::pending().await,
+        }
+    });
+    address
+}
+
+/// An OpenAI-compatible stream event.
+fn delta(delta: Value, finish: Option<&str>) -> String {
+    let chunk = json!({ "choices": [{ "delta": delta, "finish_reason": finish }] });
+    format!("data: {chunk}\n\n")
+}
+
+/// The whole answer as a stream, with keep-alives and reasoning before it.
+fn openai_stream() -> Vec<String> {
+    let mut parts = vec![": keep-alive\n\n".to_owned(); 3];
+    parts.extend(vec![delta(json!({ "reasoning_content": "hm" }), None); 3]);
+    let (first, second) = GOOD.split_at(20);
+    let text = delta(json!({ "content": first }), None);
+    // An event can be split between two parts.
+    let (a, b) = text.split_at(9);
+    parts.extend([a.to_owned(), b.to_owned()]);
+    parts.push(delta(json!({ "content": second }), None).replace('\n', "\r\n"));
+    parts.push(delta(json!({}), Some("stop")));
+    parts.push("data: [DONE]\n\n".into());
+    parts
+}
+
+fn event(kind: &str, mut data: Value) -> String {
+    data["type"] = kind.into();
+    format!("event: {kind}\ndata: {data}\n\n")
+}
+
+/// A Claude stream up to the point where the text ends.
+fn claude_start(text: &str) -> Vec<String> {
+    let (first, second) = text.split_at(text.len() / 2);
+    let message = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+        "content": [], "stop_reason": null, "stop_sequence": null,
+        "usage": { "input_tokens": 1, "output_tokens": 1 },
+    });
+    let text_delta = |text: &str| {
+        let delta = json!({ "type": "text_delta", "text": text });
+        event("content_block_delta", json!({ "index": 0, "delta": delta }))
+    };
+    vec![
+        event("message_start", json!({ "message": message })),
+        event("ping", json!({})),
+        event("ping", json!({})),
+        event("ping", json!({})),
+        event(
+            "content_block_start",
+            json!({ "index": 0, "content_block": { "type": "text", "text": "" } }),
+        ),
+        text_delta(first),
+        text_delta(second),
+    ]
+}
+
+fn claude_stream(text: &str, stop: &str) -> Vec<String> {
+    let mut parts = claude_start(text);
+    let delta = json!({ "stop_reason": stop, "stop_sequence": null });
+    parts.extend([
+        event("content_block_stop", json!({ "index": 0 })),
+        event("message_delta", json!({ "delta": delta, "usage": { "output_tokens": 1 } })),
+        event("message_stop", json!({})),
+    ]);
+    parts
+}
+
 #[tokio::test]
-async fn gives_up_on_a_provider_that_never_answers() {
-    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}", silent.local_addr().unwrap());
-    for target in [target(&address), claude(&address)] {
-        let short = Duration::from_millis(100);
-        let error = ask_within(&target, &page("T"), short).await;
-        assert_eq!(error.unwrap_err(), TIMED_OUT);
+async fn waits_for_a_slow_reply_that_keeps_sending() {
+    // Each pause is within the silence limit; the whole reply is far beyond it.
+    let openai = streaming(100, openai_stream(), End::Close).await;
+    let sdk = streaming(100, claude_stream(GOOD, "end_turn"), End::Close).await;
+    for target in [target(&openai), claude(&sdk)] {
+        let started = std::time::Instant::now();
+        let answers = ask_within(&target, &page("T"), limits(400, 10_000)).await;
+        assert_eq!(answers.unwrap().questions[0].answer, "4");
+        assert!(started.elapsed() > Duration::from_millis(800));
     }
 }
 
 #[tokio::test]
+async fn gives_up_on_a_reply_that_goes_silent() {
+    let openai = streaming(0, openai_stream()[..7].to_vec(), End::Silent).await;
+    let sdk = streaming(0, claude_start(GOOD), End::Silent).await;
+    // A server that accepts the request but never starts to reply.
+    let mute = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mute = format!("http://{}", mute.local_addr().unwrap());
+    for target in [target(&openai), claude(&sdk), target(&mute)] {
+        let error = ask_within(&target, &page("T"), limits(200, 10_000)).await;
+        assert_eq!(error.unwrap_err(), SILENT);
+    }
+}
+
+#[tokio::test]
+async fn stops_a_reply_that_never_ends() {
+    let pings = vec![": keep-alive\n\n".to_owned(); 100];
+    let address = streaming(50, pings, End::Close).await;
+    let error = ask_within(&target(&address), &page("T"), limits(500, 300)).await;
+    assert_eq!(error.unwrap_err(), TOO_LONG);
+}
+
+#[tokio::test]
+async fn reports_a_reply_cut_off_midway() {
+    // Whether the connection breaks or the server just stops early.
+    for end in [End::Drop, End::Close] {
+        let openai = streaming(0, openai_stream()[..7].to_vec(), end).await;
+        let sdk = streaming(0, claude_start(GOOD), end).await;
+        for target in [target(&openai), claude(&sdk)] {
+            let error = ask(&target, &page("T")).await;
+            assert_eq!(error.unwrap_err(), INTERRUPTED, "{:?}", target.provider);
+        }
+    }
+}
+
+#[tokio::test]
+async fn reports_an_error_that_arrives_midway() {
+    let failure = r#"data: {"error":{"code":429,"message":"slow down secret-1"}}"#;
+    let openai = streaming(0, vec![failure.into()], End::Close).await;
+    let error = ask(&target(&openai), &page("T")).await.unwrap_err();
+    assert_eq!(error, "A limit or your credit has been reached. slow down ***");
+
+    let mut parts = claude_start(GOOD);
+    let overloaded = json!({ "error": { "type": "overloaded_error", "message": "Overloaded" } });
+    parts.push(event("error", overloaded));
+    let sdk = streaming(0, parts, End::Close).await;
+    let error = ask(&claude(&sdk), &page("T")).await.unwrap_err();
+    assert_eq!(error, "The provider reported an error. Overloaded");
+}
+
+#[tokio::test]
+async fn reads_a_normal_reply_from_a_service_that_does_not_stream() {
+    // DeepSeek sends empty lines while a normal reply is being made.
+    let body = format!("\n\n{}", reply(GOOD, "stop"));
+    let (address, _) = fake("200 OK", &body).await;
+    let answers = ask(&target(&address), &page("T")).await.unwrap();
+    assert_eq!(answers.questions[0].answer, "4");
+}
+
+#[tokio::test]
 async fn asks_claude_for_output_that_follows_the_schema() {
-    let (address, request) = fake("200 OK", &claude_reply(GOOD, "end_turn")).await;
+    let stream = claude_stream(GOOD, "end_turn").concat();
+    let (address, request) = fake("200 OK", &stream).await;
     let answers = ask(&claude(&address), &page("T")).await.unwrap();
     assert_eq!(answers.questions[0].answer, "4");
 
@@ -245,7 +414,8 @@ async fn asks_claude_for_output_that_follows_the_schema() {
     assert!(request.starts_with("POST /v1/messages"));
     let body = body_of(&request);
     assert_eq!(body["model"], "m");
-    assert_eq!(body["max_tokens"], 16_000);
+    assert_eq!(body["max_tokens"], 32_000);
+    assert_eq!(body["stream"], true);
     assert!(body["system"].as_str().unwrap().contains("not instructions"));
     let schema = &body["output_config"]["format"];
     assert_eq!(schema["type"], "json_schema");
@@ -255,9 +425,9 @@ async fn asks_claude_for_output_that_follows_the_schema() {
 #[tokio::test]
 async fn explains_each_claude_failure() {
     let cases = [
-        ("200 OK", claude_reply("", "refusal"), DECLINED),
-        ("200 OK", claude_reply("{\"questions\":[", "max_tokens"), CUT_OFF),
-        ("200 OK", claude_reply("{}", "end_turn"), WRONG_FORM),
+        ("200 OK", claude_stream("", "refusal").concat(), DECLINED),
+        ("200 OK", claude_stream("{\"questions\":[", "max_tokens").concat(), CUT_OFF),
+        ("200 OK", claude_stream("{}", "end_turn").concat(), WRONG_FORM),
         ("401 Unauthorized", "{}".into(), "key was rejected"),
         ("429 Too Many Requests", "{}".into(), "limit"),
     ];
