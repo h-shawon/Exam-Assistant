@@ -13,6 +13,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
+use crate::llm::Target;
+
 const FILE: &str = "settings.json";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -178,15 +180,47 @@ impl Store {
     pub fn connection(&self, provider: Provider) -> Result<(String, Option<String>), String> {
         let settings = self.settings.lock().unwrap();
         let key = settings.providers.get(&provider).and_then(|e| e.key.clone());
+        Self::reach(&settings, provider, key)
+    }
+
+    fn reach(
+        settings: &Settings,
+        provider: Provider,
+        key: Option<String>,
+    ) -> Result<(String, Option<String>), String> {
         let address = match provider.address() {
-            Some(_) if key.is_none() => return Err("Save an API key to see the models.".into()),
+            Some(_) if key.is_none() => {
+                return Err(format!(
+                    "No API key is saved for {}. Add one in Settings.",
+                    provider.name()
+                ));
+            }
             Some(address) => address.to_owned(),
             None if settings.custom_address.is_empty() => {
-                return Err("Save the address to see the models.".into());
+                return Err("No address is saved. Add one in Settings.".into());
             }
             None => settings.custom_address.clone(),
         };
         Ok((address, key))
+    }
+
+    /// Where to send a page: the selected provider and its model.
+    pub fn target(&self) -> Result<Target, String> {
+        let settings = self.settings.lock().unwrap();
+        let provider = settings.provider;
+        let entry = settings.providers.get(&provider);
+        let key = entry.and_then(|e| e.key.clone());
+        let (address, key) = Self::reach(&settings, provider, key)?;
+        let model = entry.map(|e| e.model.clone()).unwrap_or_default();
+        if model.is_empty() {
+            return Err("No model is chosen. Pick one in Settings.".into());
+        }
+        Ok(Target {
+            provider,
+            address,
+            key,
+            model,
+        })
     }
 
     /// Saves the input and selects its provider. Nothing changes on an error.
@@ -353,6 +387,20 @@ mod tests {
         assert_eq!(key.as_deref(), Some("key-o"));
         let custom = store.connection(Provider::Custom).unwrap();
         assert!(custom == (address.to_owned(), None));
+    }
+
+    #[test]
+    fn says_what_is_missing_before_a_page_can_be_sent() {
+        let dir = Dir::new("target");
+        let store = Store::load(&dir.0).unwrap();
+        let error = |store: &Store| store.target().err().unwrap();
+        assert!(error(&store).starts_with("No API key is saved for Claude."));
+        store.save(input(Provider::Claude, "", "k", "")).unwrap();
+        assert!(error(&store).starts_with("No model is chosen."));
+        store.save(input(Provider::Claude, "m", "", "")).unwrap();
+        let target = store.target().unwrap();
+        assert_eq!(target.model, "m");
+        assert_eq!(target.key.as_deref(), Some("k"));
     }
 
     #[test]

@@ -38,7 +38,6 @@ pub struct Page {
 pub struct BridgeState {
     pub pairing_code: String,
     pub connections: usize,
-    pub last_page: Option<Page>,
     pub error: Option<String>,
 }
 
@@ -67,18 +66,21 @@ impl From<ServerMessage> for Message {
 }
 
 type OnChange = dyn Fn(&BridgeState) + Send + Sync;
+type OnPage = dyn Fn(Page) + Send + Sync;
 
 /// Shared state of the bridge. Every update is passed to `on_change`.
 #[derive(Clone)]
 pub struct Bridge {
     state: Arc<Mutex<BridgeState>>,
     on_change: Arc<OnChange>,
+    on_page: Arc<OnPage>,
 }
 
 impl Bridge {
     pub fn new(
         pairing_code: String,
         on_change: impl Fn(&BridgeState) + Send + Sync + 'static,
+        on_page: impl Fn(Page) + Send + Sync + 'static,
     ) -> Self {
         let state = BridgeState {
             pairing_code,
@@ -87,6 +89,7 @@ impl Bridge {
         Self {
             state: Arc::new(Mutex::new(state)),
             on_change: Arc::new(on_change),
+            on_page: Arc::new(on_page),
         }
     }
 
@@ -153,7 +156,8 @@ impl Bridge {
             };
             let reply = match serde_json::from_str(&text) {
                 Ok(ClientMessage::Page { id, page }) => {
-                    self.update(|s| s.last_page = Some(page));
+                    // Returns at once, so the connection stays responsive.
+                    (self.on_page)(page);
                     ServerMessage::Received { id }
                 }
                 Ok(ClientMessage::Ping) => ServerMessage::Pong,
@@ -218,12 +222,17 @@ mod tests {
 
     type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-    async fn start() -> (Bridge, u16) {
+    type Pages = Arc<Mutex<Vec<Page>>>;
+
+    async fn start() -> (Bridge, u16, Pages) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let bridge = Bridge::new(CODE.into(), |_| {});
+        let pages = Pages::default();
+        let received = pages.clone();
+        let on_page = move |page| received.lock().unwrap().push(page);
+        let bridge = Bridge::new(CODE.into(), |_| {}, on_page);
         tokio::spawn(bridge.clone().serve(listener));
-        (bridge, port)
+        (bridge, port, pages)
     }
 
     async fn connect(port: u16, origin: Option<&str>) -> Option<Client> {
@@ -248,14 +257,14 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_web_pages_and_clients_without_an_origin() {
-        let (_, port) = start().await;
+        let (_, port, _) = start().await;
         assert!(connect(port, Some("https://example.com")).await.is_none());
         assert!(connect(port, None).await.is_none());
     }
 
     #[tokio::test]
     async fn refuses_a_wrong_pairing_code() {
-        let (bridge, port) = start().await;
+        let (bridge, port, _) = start().await;
         let mut client = connect(port, Some(EXTENSION)).await.unwrap();
         let reply = exchange(&mut client, r#"{"type":"hello","code":"wrong"}"#).await;
         assert_eq!(reply.as_deref(), Some(r#"{"type":"wrong-code"}"#));
@@ -264,18 +273,18 @@ mod tests {
 
     #[tokio::test]
     async fn ignores_a_page_sent_before_pairing() {
-        let (bridge, port) = start().await;
+        let (_, port, pages) = start().await;
         let mut client = connect(port, Some(EXTENSION)).await.unwrap();
         let page = r#"{"type":"page","id":1,"page":{"title":"t","url":"u","text":"x"}}"#;
         assert_eq!(exchange(&mut client, page).await, None);
-        assert_eq!(bridge.state().last_page, None);
+        assert!(pages.lock().unwrap().is_empty());
     }
 
     /// The extension allows 100,000 UTF-16 units. A control character is the
     /// longest of them in JSON, at six bytes.
     #[tokio::test]
     async fn accepts_the_longest_text_the_extension_sends() {
-        let (bridge, port) = start().await;
+        let (_, port, pages) = start().await;
         let mut client = connect(port, Some(EXTENSION)).await.unwrap();
         let hello = format!(r#"{{"type":"hello","code":"{CODE}"}}"#);
         exchange(&mut client, &hello).await;
@@ -288,12 +297,12 @@ mod tests {
         });
         let reply = exchange(&mut client, &page.to_string()).await;
         assert_eq!(reply.as_deref(), Some(r#"{"type":"received","id":1}"#));
-        assert_eq!(bridge.state().last_page.unwrap().text, text);
+        assert_eq!(pages.lock().unwrap()[0].text, text);
     }
 
     #[tokio::test]
     async fn stores_a_page_from_a_paired_client_and_notices_when_it_leaves() {
-        let (bridge, port) = start().await;
+        let (bridge, port, pages) = start().await;
         let mut client = connect(port, Some(EXTENSION)).await.unwrap();
         let hello = format!(r#"{{"type":"hello","code":"{CODE}"}}"#);
         let reply = exchange(&mut client, &hello).await;
@@ -302,9 +311,8 @@ mod tests {
         let page = r#"{"type":"page","id":7,"page":{"title":"t","url":"u","text":"What is 2+2?\nPick one."}}"#;
         let reply = exchange(&mut client, page).await;
         assert_eq!(reply.as_deref(), Some(r#"{"type":"received","id":7}"#));
-        let state = bridge.state();
-        assert_eq!(state.connections, 1);
-        assert_eq!(state.last_page.unwrap().text, "What is 2+2?\nPick one.");
+        assert_eq!(bridge.state().connections, 1);
+        assert_eq!(pages.lock().unwrap()[0].text, "What is 2+2?\nPick one.");
 
         drop(client);
         tokio::time::timeout(Duration::from_secs(5), async {

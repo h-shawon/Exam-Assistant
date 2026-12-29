@@ -20,13 +20,14 @@ To load the extension in Chrome, Edge or another Chromium browser (version 120 o
 2. Choose "Load unpacked" and pick `extension/dist`.
 3. Open the extension from the toolbar and paste the pairing code that the desktop app shows. You only do this once.
 
-"Answer the question on this page" then sends the title, address and text of the current tab. If you select text first, only that part is sent. For now, the app shows the text it received.
+"Answer the question on this page" then sends the title, address and text of the current tab. If you select text first, only that part is sent. The app sends the title and text to the LLM provider chosen in its Settings, and shows the questions it finds with their answers and explanations. AI answers can be wrong.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `desktop/src` | React frontend |
+| `desktop/src-tauri/src/assistant.rs` | State of the latest page |
 | `desktop/src-tauri/src/bridge.rs` | WebSocket server |
 | `desktop/src-tauri/src/pairing.rs` | Pairing code |
 | `desktop/src-tauri/src/settings.rs` | Provider, model and key settings |
@@ -40,6 +41,8 @@ The message types are written twice, in `extension/src/messages.ts` and in `brid
 
 ## Security
 
+- The title and text of a page you send go to the provider you chose. Don't send pages with private information.
+- API keys are saved unencrypted, in a file that only your user can read.
 - The server listens on `127.0.0.1:17893` only. It refuses clients without a `chrome-extension://` origin, which stops web pages from connecting, and it requires the pairing code.
 - The extension can read a tab only after you open it on that tab. It doesn't ask for access to all sites.
 
