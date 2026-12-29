@@ -4,7 +4,7 @@ mod llm;
 mod pairing;
 mod settings;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -31,21 +31,21 @@ fn cancel_request(assistant: State<'_, Assistant>) {
 /// Async, because creating a window in a sync command deadlocks on Windows.
 #[tauri::command]
 async fn show_results(app: AppHandle) -> Result<(), String> {
+    // Tauri notes a new window only after creating it, so two calls at once
+    // would open two. React in development makes such a pair of calls.
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _turn = OPENING.lock().unwrap_or_else(|e| e.into_inner());
     let fail = |e: tauri::Error| format!("Can't open the results window: {e}");
     if let Some(window) = app.get_webview_window("results") {
         window.unminimize().map_err(fail)?;
         return window.set_focus().map_err(fail);
     }
-    let built = WebviewWindowBuilder::new(&app, "results", WebviewUrl::default())
+    WebviewWindowBuilder::new(&app, "results", WebviewUrl::default())
         .title("Results")
         .inner_size(700.0, 800.0)
-        .build();
-    match built {
-        // Another call opened it in the meantime.
-        Ok(_) | Err(tauri::Error::WebviewLabelAlreadyExists(_)) => Ok(()),
-        Err(tauri::Error::WindowLabelAlreadyExists(_)) => Ok(()),
-        Err(e) => Err(fail(e)),
-    }
+        .build()
+        .map_err(fail)?;
+    Ok(())
 }
 
 #[tauri::command]
