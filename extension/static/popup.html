@@ -8,6 +8,7 @@
       body { width: 18rem; margin: 1rem; font: 14px/1.5 system-ui, sans-serif; }
       p { margin: 0 0 0.75rem; overflow-wrap: anywhere; }
       input { width: 100%; box-sizing: border-box; margin: 0.25rem 0 0.5rem; }
+      .hint { margin: 0.5rem 0 0; font-size: 12px; opacity: 0.75; }
       #result { margin: 0.75rem 0 0; }
     </style>
   </head>
@@ -20,7 +21,10 @@
       </label>
       <button>Pair</button>
     </form>
-    <button id="send" type="button" hidden>Send this page to the app</button>
+    <div id="actions" hidden>
+      <button id="send" type="button">Answer the question on this page</button>
+      <p class="hint">Select text first to send only that part.</p>
+    </div>
     <p id="result" role="status"></p>
     <script src="popup.js"></script>
   </body>

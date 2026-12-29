@@ -25,3 +25,14 @@ dd {
 code {
   user-select: all;
 }
+
+.page-text {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid;
+  border-radius: 4px;
+}

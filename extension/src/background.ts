@@ -2,6 +2,7 @@ import { connect, pair, sendPage } from "./connection";
 import type { Page, PopupRequest, PopupResponse } from "./messages";
 
 const RECONNECT_ALARM = "reconnect";
+const MAX_TEXT_LENGTH = 100_000;
 
 async function readActiveTab(): Promise<Page> {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -14,8 +15,16 @@ async function readActiveTab(): Promise<Page> {
     target,
     func: () => globalThis.hybridAppReadPage?.(),
   });
-  if (!injection?.result) throw new Error("The page did not answer.");
-  return injection.result;
+  const page = injection?.result;
+  if (!page) throw new Error("The page did not answer.");
+  if (!page.text) throw new Error("There is no text on this page.");
+  if (page.text.length > MAX_TEXT_LENGTH) {
+    throw new Error(
+      `The text is over ${MAX_TEXT_LENGTH.toLocaleString("en-US")} characters. ` +
+        "Select the question and try again.",
+    );
+  }
+  return page;
 }
 
 async function handle(request: PopupRequest): Promise<PopupResponse> {

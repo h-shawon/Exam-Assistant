@@ -96,8 +96,10 @@ async function openPopup(worker, port, page) {
     "the popup",
   );
   const popup = await devtools(target.webSocketDebuggerUrl);
-  const evaluate = async (expression) =>
-    (await popup("Runtime.evaluate", { expression, returnByValue: true })).result.value;
+  const evaluate = async (expression) => {
+    const params = { expression, returnByValue: true, awaitPromise: true };
+    return (await popup("Runtime.evaluate", params)).result.value;
+  };
 
   const waitForText = async (text) => {
     let shown;
@@ -117,5 +119,7 @@ async function openPopup(worker, port, page) {
       evaluate(`document.querySelector("#code").value = ${JSON.stringify(code)};
         document.querySelector("#pair").requestSubmit()`),
     send: () => evaluate(`document.querySelector("#send").click()`),
+    // The popup shows only the title, so this asks the worker what it sent.
+    sendForResponse: () => evaluate(`chrome.runtime.sendMessage({ type: "send-page" })`),
   };
 }

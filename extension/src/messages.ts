@@ -2,7 +2,7 @@
 export interface Page {
   title: string;
   url: string;
-  elementCount: number;
+  text: string;
 }
 
 export type ConnectionStatus = "not-paired" | "wrong-code" | "app-not-running" | "connected";

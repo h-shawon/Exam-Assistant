@@ -7,7 +7,7 @@ import "./App.css";
 interface BridgeState {
   pairingCode: string;
   connections: number;
-  lastPage: { title: string; url: string; elementCount: number } | null;
+  lastPage: { title: string; url: string; text: string } | null;
   error: string | null;
 }
 
@@ -54,7 +54,7 @@ export default function App() {
               <br />
               {bridge.lastPage.url}
               <br />
-              {bridge.lastPage.elementCount} elements
+              <div className="page-text">{bridge.lastPage.text}</div>
             </>
           ) : (
             "None yet"

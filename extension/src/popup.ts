@@ -3,6 +3,7 @@ import type { ConnectionStatus, PopupRequest, PopupResponse } from "./messages";
 const status = document.querySelector<HTMLElement>("#status")!;
 const pairForm = document.querySelector<HTMLFormElement>("#pair")!;
 const code = document.querySelector<HTMLInputElement>("#code")!;
+const actions = document.querySelector<HTMLElement>("#actions")!;
 const sendButton = document.querySelector<HTMLButtonElement>("#send")!;
 const result = document.querySelector<HTMLElement>("#result")!;
 
@@ -22,7 +23,7 @@ async function request(message: PopupRequest) {
   }
   status.textContent = STATUS_TEXT[response.status];
   pairForm.hidden = response.status !== "not-paired" && response.status !== "wrong-code";
-  sendButton.hidden = response.status !== "connected";
+  actions.hidden = response.status !== "connected";
   if (response.status === "app-not-running") {
     setTimeout(() => void request({ type: "get-status" }), RETRY_MS);
   }

@@ -30,7 +30,7 @@ const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub struct Page {
     pub title: String,
     pub url: String,
-    pub element_count: u32,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -266,9 +266,29 @@ mod tests {
     async fn ignores_a_page_sent_before_pairing() {
         let (bridge, port) = start().await;
         let mut client = connect(port, Some(EXTENSION)).await.unwrap();
-        let page = r#"{"type":"page","id":1,"page":{"title":"t","url":"u","elementCount":1}}"#;
+        let page = r#"{"type":"page","id":1,"page":{"title":"t","url":"u","text":"x"}}"#;
         assert_eq!(exchange(&mut client, page).await, None);
         assert_eq!(bridge.state().last_page, None);
+    }
+
+    /// The extension allows 100,000 UTF-16 units. A control character is the
+    /// longest of them in JSON, at six bytes.
+    #[tokio::test]
+    async fn accepts_the_longest_text_the_extension_sends() {
+        let (bridge, port) = start().await;
+        let mut client = connect(port, Some(EXTENSION)).await.unwrap();
+        let hello = format!(r#"{{"type":"hello","code":"{CODE}"}}"#);
+        exchange(&mut client, &hello).await;
+
+        let text = "\u{1}".repeat(100_000);
+        let page = serde_json::json!({
+            "type": "page",
+            "id": 1,
+            "page": { "title": "t", "url": "u", "text": text },
+        });
+        let reply = exchange(&mut client, &page.to_string()).await;
+        assert_eq!(reply.as_deref(), Some(r#"{"type":"received","id":1}"#));
+        assert_eq!(bridge.state().last_page.unwrap().text, text);
     }
 
     #[tokio::test]
@@ -279,12 +299,12 @@ mod tests {
         let reply = exchange(&mut client, &hello).await;
         assert_eq!(reply.as_deref(), Some(r#"{"type":"welcome"}"#));
 
-        let page = r#"{"type":"page","id":7,"page":{"title":"t","url":"u","elementCount":3}}"#;
+        let page = r#"{"type":"page","id":7,"page":{"title":"t","url":"u","text":"What is 2+2?\nPick one."}}"#;
         let reply = exchange(&mut client, page).await;
         assert_eq!(reply.as_deref(), Some(r#"{"type":"received","id":7}"#));
         let state = bridge.state();
         assert_eq!(state.connections, 1);
-        assert_eq!(state.last_page.unwrap().element_count, 3);
+        assert_eq!(state.last_page.unwrap().text, "What is 2+2?\nPick one.");
 
         drop(client);
         tokio::time::timeout(Duration::from_secs(5), async {

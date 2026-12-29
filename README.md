@@ -20,7 +20,7 @@ To load the extension in Chrome, Edge or another Chromium browser (version 120 o
 2. Choose "Load unpacked" and pick `extension/dist`.
 3. Open the extension from the toolbar and paste the pairing code that the desktop app shows. You only do this once.
 
-"Send this page to the app" then sends the title, address and element count of the current tab.
+"Answer the question on this page" then sends the title, address and text of the current tab. If you select text first, only that part is sent. For now, the app shows the text it received.
 
 ## Layout
 

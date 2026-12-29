@@ -6,8 +6,12 @@ declare global {
   var hybridAppReadPage: (() => Page) | undefined;
 }
 
-globalThis.hybridAppReadPage = () => ({
-  title: document.title,
-  url: location.href,
-  elementCount: document.querySelectorAll("*").length,
-});
+globalThis.hybridAppReadPage = () => {
+  const selected = window.getSelection()?.toString().trim();
+  return {
+    title: document.title,
+    url: location.href,
+    // Documents such as SVG files have no body.
+    text: selected || (document.body?.innerText.trim() ?? ""),
+  };
+};
