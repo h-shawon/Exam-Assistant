@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hybrid App</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { width: 18rem; margin: 1rem; font: 14px/1.5 system-ui, sans-serif; }
+      p { margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+      input { width: 100%; box-sizing: border-box; margin: 0.25rem 0 0.5rem; }
+      #result { margin: 0.75rem 0 0; }
+    </style>
+  </head>
+  <body>
+    <p id="status" role="status"></p>
+    <form id="pair" hidden>
+      <label>
+        Pairing code from the desktop app
+        <input id="code" autocomplete="off" spellcheck="false" required />
+      </label>
+      <button>Pair</button>
+    </form>
+    <button id="send" type="button" hidden>Send this page to the app</button>
+    <p id="result" role="status"></p>
+    <script src="popup.js"></script>
+  </body>
+</html>

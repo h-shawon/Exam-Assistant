@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Hybrid App Companion",
+  "version": "0.1.0",
+  "description": "Browser companion for the Hybrid App desktop app.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "scripting",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Hybrid App",
+    "default_popup": "popup.html"
+  }
+}

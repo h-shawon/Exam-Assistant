@@ -1,0 +1,37 @@
+import type { ConnectionStatus, PopupRequest, PopupResponse } from "./messages";
+
+const status = document.querySelector<HTMLElement>("#status")!;
+const pairForm = document.querySelector<HTMLFormElement>("#pair")!;
+const code = document.querySelector<HTMLInputElement>("#code")!;
+const sendButton = document.querySelector<HTMLButtonElement>("#send")!;
+const result = document.querySelector<HTMLElement>("#result")!;
+
+const RETRY_MS = 2_000;
+const STATUS_TEXT: Record<ConnectionStatus, string> = {
+  "not-paired": "Not paired with the desktop app yet.",
+  "wrong-code": "The desktop app did not accept that pairing code.",
+  "app-not-running": "Can't reach the desktop app. Check that it is open.",
+  connected: "Connected to the desktop app.",
+};
+
+async function request(message: PopupRequest) {
+  const response: PopupResponse = await chrome.runtime.sendMessage(message);
+  if (!response.ok) {
+    result.textContent = response.error;
+    return;
+  }
+  status.textContent = STATUS_TEXT[response.status];
+  pairForm.hidden = response.status !== "not-paired" && response.status !== "wrong-code";
+  sendButton.hidden = response.status !== "connected";
+  if (response.status === "app-not-running") {
+    setTimeout(() => void request({ type: "get-status" }), RETRY_MS);
+  }
+  result.textContent = response.page ? `Sent "${response.page.title}".` : "";
+}
+
+pairForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void request({ type: "pair", code: code.value.trim() });
+});
+sendButton.addEventListener("click", () => void request({ type: "send-page" }));
+void request({ type: "get-status" });
