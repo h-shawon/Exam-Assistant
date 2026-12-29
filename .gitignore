@@ -4,3 +4,5 @@ target/
 desktop/src-tauri/gen/schemas/
 *.log
 .DS_Store
+*.pem
+*.crx
