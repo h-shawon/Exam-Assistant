@@ -112,3 +112,69 @@ form select {
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+
+.export {
+  margin-bottom: 1rem;
+}
+
+.capture {
+  margin-bottom: 1rem;
+}
+
+.review {
+  margin-bottom: 1rem;
+}
+
+.review img {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  border: 1px solid currentcolor;
+}
+
+.read pre {
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.print-only {
+  display: none;
+}
+
+/* What goes into the PDF: the page's title and address, and the answers. */
+@media print {
+  :root {
+    color-scheme: light;
+    --accent: #1a6b34;
+    --accent-back: #e8f5ec;
+  }
+
+  main {
+    max-width: none;
+    padding: 0;
+  }
+
+  h1,
+  details,
+  .export,
+  .capture,
+  .review,
+  .screen-only {
+    display: none;
+  }
+
+  .print-only {
+    display: block;
+  }
+
+  .answer {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .questions li {
+    break-inside: avoid;
+  }
+}

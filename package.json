@@ -13,7 +13,8 @@
     "watch:extension": "npm run watch -w extension",
     "typecheck": "npm run typecheck --workspaces",
     "test:rust": "cargo test --manifest-path desktop/src-tauri/Cargo.toml",
-    "test:e2e": "npm run build:extension && npm run tauri -w desktop -- build --debug --no-bundle && node --test e2e/*.test.mjs"
+    "test:e2e": "npm run build:extension && npm run tauri -w desktop -- build --debug --no-bundle && node --test e2e/*.test.mjs",
+    "lab:matrix": "node lab/run-matrix.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"

@@ -35,16 +35,18 @@ export async function startApp(dataDir) {
 }
 
 /** Starts Chromium with the built extension. Branded Chrome ignores --load-extension. */
-export async function startBrowser() {
+export async function startBrowser(extraArgs = [], options = {}) {
   const profile = await mkdtemp(join(tmpdir(), "e2e-profile-"));
   const context = await chromium.launchPersistentContext(profile, {
     channel: process.env.CHROMIUM_PATH ? undefined : "chromium",
     executablePath: process.env.CHROMIUM_PATH,
+    headless: options.headless ?? true,
     args: [
       "--remote-debugging-port=0",
       "--enable-unsafe-extension-debugging", // Allows Extensions.triggerAction.
       `--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`,
+      ...extraArgs,
     ],
   });
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
@@ -98,7 +100,12 @@ async function openPopup(worker, port, page) {
   );
   const popup = await devtools(target.webSocketDebuggerUrl);
   const evaluate = async (expression) => {
-    const params = { expression, returnByValue: true, awaitPromise: true };
+    const params = {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+      userGesture: true,
+    };
     return (await popup("Runtime.evaluate", params)).result.value;
   };
 
@@ -116,6 +123,9 @@ async function openPopup(worker, port, page) {
 
   return {
     waitForText,
+    evaluate,
+    click: (selector) =>
+      evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`),
     pair: (code) =>
       evaluate(`document.querySelector("#code").value = ${JSON.stringify(code)};
         document.querySelector("#pair").requestSubmit()`),

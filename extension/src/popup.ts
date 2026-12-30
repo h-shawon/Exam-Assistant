@@ -6,6 +6,8 @@ const code = document.querySelector<HTMLInputElement>("#code")!;
 const actions = document.querySelector<HTMLElement>("#actions")!;
 const sendButton = document.querySelector<HTMLButtonElement>("#send")!;
 const result = document.querySelector<HTMLElement>("#result")!;
+const desktopCapture = document.querySelector<HTMLButtonElement>("#capture-desktop")!;
+const browserCapture = document.querySelector<HTMLButtonElement>("#capture-browser")!;
 
 const RETRY_MS = 2_000;
 const STATUS_TEXT: Record<ConnectionStatus, string> = {
@@ -27,7 +29,11 @@ async function request(message: PopupRequest) {
   if (response.status === "app-not-running") {
     setTimeout(() => void request({ type: "get-status" }), RETRY_MS);
   }
-  result.textContent = response.page ? `Sent "${response.page.title}".` : "";
+  result.textContent = response.asked
+    ? "Allow or deny the capture in the desktop window. Nothing is captured yet."
+    : response.page
+      ? `Sent "${response.page.title}".`
+      : "";
 }
 
 pairForm.addEventListener("submit", (event) => {
@@ -35,4 +41,9 @@ pairForm.addEventListener("submit", (event) => {
   void request({ type: "pair", code: code.value.trim() });
 });
 sendButton.addEventListener("click", () => void request({ type: "send-page" }));
+desktopCapture.addEventListener("click", () => void request({ type: "capture-desktop" }));
+// The sharing picker needs a normal tab, so open the capture page in one.
+browserCapture.addEventListener("click", () => {
+  void chrome.tabs.create({ url: chrome.runtime.getURL("capture.html") });
+});
 void request({ type: "get-status" });

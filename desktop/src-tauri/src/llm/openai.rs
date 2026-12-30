@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use reqwest::{Client, ClientBuilder, RequestBuilder, Response, redirect};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,8 +11,8 @@ use serde_json::{Value, json};
 use crate::settings::on_this_computer;
 
 use super::{
-    Answers, CUT_OFF, DECLINED, INSTRUCTIONS, INTERRUPTED, SILENT, TIMED_OUT, TIMEOUT, Target,
-    UNREACHABLE, WRONG_FORM, reported_error, status_error,
+    Answers, CUT_OFF, DECLINED, INSTRUCTIONS, INTERRUPTED, OCR_INSTRUCTIONS, Reading, SILENT,
+    TIMED_OUT, TIMEOUT, Target, UNREACHABLE, UNREAD, WRONG_FORM, reported_error, status_error,
 };
 
 /// Not every service can force JSON, so the instructions describe it.
@@ -58,6 +60,61 @@ pub async fn ask(target: &Target, message: &str, silence: Duration) -> Result<An
         e => e.message(),
     })?;
     read_response(response, key).await
+}
+
+/// Reads text from a screenshot with an OpenAI-compatible model that accepts images.
+pub async fn read_image(
+    target: &Target,
+    image: &[u8],
+    media: &str,
+    timeout: Duration,
+) -> Result<Reading, String> {
+    let model = target.model.as_str();
+    let data = STANDARD.encode(image);
+    let body = json!({
+        "model": model,
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": OCR_INSTRUCTIONS },
+                { "type": "image_url", "image_url": { "url": format!("data:{media};base64,{data}") } },
+            ],
+        }],
+    });
+    let request = build(Client::builder().timeout(timeout), &target.address)?
+        .post(format!("{}/chat/completions", target.address))
+        .json(&body);
+    let key = target.key.as_deref();
+    let slow = |e| match e {
+        Failure::Timeout => UNREAD.into(),
+        e => e.message(),
+    };
+    let response = send(request, key).await.map_err(slow)?;
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|e| slow(Failure::from(e)))?;
+    if !body["error"].is_null() {
+        return Err(error_in(&body, key));
+    }
+    let Some(choice) = body.pointer("/choices/0") else {
+        return Err(WRONG_FORM.into());
+    };
+    let message = &choice["message"];
+    if message["refusal"]
+        .as_str()
+        .is_some_and(|refusal| !refusal.is_empty())
+    {
+        return Err(DECLINED.into());
+    }
+    let finish = choice["finish_reason"].as_str();
+    if finish == Some("content_filter") {
+        return Err(DECLINED.into());
+    }
+    Ok(Reading {
+        text: message["content"].as_str().unwrap_or_default().to_owned(),
+        cut_off: finish == Some("length"),
+    })
 }
 
 fn build(mut builder: ClientBuilder, address: &str) -> Result<Client, String> {

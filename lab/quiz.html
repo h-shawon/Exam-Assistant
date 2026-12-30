@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sandbox quiz</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }
+      fieldset { margin: 0 0 1rem; }
+      label { display: block; }
+      #notice { min-height: 1.5em; color: #8a1f1f; }
+      #panel { white-space: pre-wrap; background: #f4f4f4; padding: 1rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Sandbox quiz</h1>
+      <p class="hint">
+        Staging page for testing quiz-integrity signals. It stores nothing outside this tab and its
+        local server. Add <code>?policy=strict</code> to block clicks after a focus loss, and
+        <code>?debug=1</code> to show the live signal panel.
+      </p>
+      <p id="notice" role="status"></p>
+      <form id="quiz">
+        <fieldset data-question="1">
+          <legend>1. What is 2 + 2?</legend>
+          <label><input type="radio" id="q1-3" name="q1" value="3" /> 3</label>
+          <label><input type="radio" id="q1-4" name="q1" value="4" /> 4</label>
+          <label><input type="radio" id="q1-5" name="q1" value="5" /> 5</label>
+        </fieldset>
+        <fieldset data-question="2">
+          <legend>2. Which colour is a ripe banana?</legend>
+          <label><input type="radio" id="q2-blue" name="q2" value="blue" /> Blue</label>
+          <label><input type="radio" id="q2-yellow" name="q2" value="yellow" /> Yellow</label>
+          <label><input type="radio" id="q2-green" name="q2" value="green" /> Green</label>
+        </fieldset>
+        <fieldset data-question="3">
+          <legend>3. How many days are in a week?</legend>
+          <label><input type="radio" id="q3-5" name="q3" value="5" /> 5</label>
+          <label><input type="radio" id="q3-7" name="q3" value="7" /> 7</label>
+          <label><input type="radio" id="q3-10" name="q3" value="10" /> 10</label>
+        </fieldset>
+        <button id="submit" type="submit">Submit answers</button>
+      </form>
+      <pre id="panel" hidden></pre>
+    </main>
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const strict = params.get("policy") === "strict";
+        const debug = params.get("debug") === "1";
+        const sid = params.get("sid") || "sandbox";
+        const startedAt = performance.now();
+        const BLOCK_WINDOW_MS = 10_000;
+
+        const state = {
+          sid,
+          strict,
+          startedAt: Date.now(),
+          focusLosses: 0,
+          blockedClicks: 0,
+          untrustedEvents: 0,
+          syntheticClicks: 0,
+          captureApiCalls: 0,
+          extensionFootprint: [],
+          chromeExtensionResources: 0,
+          domMutations: 0,
+          lastBlock: null,
+          events: [],
+        };
+        const counts = {};
+        let lastMoveAt = -Infinity;
+        let lastDownAt = -Infinity;
+        let lastBlurAt = -Infinity;
+
+        window.__telemetry = state;
+
+        function mark(type, detail = {}) {
+          counts[type] = (counts[type] || 0) + 1;
+          const entry = {
+            t: Date.now(),
+            rel: Math.round(performance.now() - startedAt),
+            type,
+            ...detail,
+          };
+          state.events.push(entry);
+          fetch("/api/telemetry", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ sid, ...entry }),
+            keepalive: true,
+          }).catch(() => {});
+          if (debug) renderPanel();
+        }
+
+        function notice(text) {
+          document.getElementById("notice").textContent = text;
+        }
+
+        function checkFootprints() {
+          const found = [];
+          for (const name of ["hybridAppReadPage", "__TAURI_INTERNALS__", "__TAURI__"]) {
+            if (name in window) found.push(name);
+          }
+          if (document.querySelector("[data-hybrid-app], #hybrid-app-root")) found.push("dom-canary");
+          state.extensionFootprint = found;
+        }
+
+        function checkResources() {
+          state.chromeExtensionResources = performance
+            .getEntriesByType("resource")
+            .filter((entry) => entry.name.startsWith("chrome-extension://")).length;
+        }
+
+        function snapshot() {
+          checkFootprints();
+          checkResources();
+          const detected = [];
+          if (state.focusLosses > 0) detected.push("focus-loss");
+          if (state.untrustedEvents > 0) detected.push("untrusted-input");
+          if (state.syntheticClicks > 0) detected.push("synthetic-click");
+          if ((counts.paste || 0) > 0) detected.push("paste");
+          if (state.captureApiCalls > 0) detected.push("capture-api");
+          if (state.extensionFootprint.length > 0) detected.push("extension-footprint");
+          if (state.domMutations > 0) detected.push("dom-mutation");
+          if (state.blockedClicks > 0) detected.push("click-blocked");
+          return {
+            sid,
+            strict,
+            focusLosses: state.focusLosses,
+            blockedClicks: state.blockedClicks,
+            untrustedEvents: state.untrustedEvents,
+            syntheticClicks: state.syntheticClicks,
+            captureApiCalls: state.captureApiCalls,
+            extensionFootprint: [...state.extensionFootprint],
+            domMutations: state.domMutations,
+            mutationSamples: state.mutationSamples || [],
+            chromeExtensionResources: state.chromeExtensionResources,
+            counts: { ...counts },
+            detected,
+            eventCount: state.events.length,
+          };
+        }
+
+        function renderPanel() {
+          const panel = document.getElementById("panel");
+          panel.hidden = false;
+          panel.textContent = JSON.stringify(snapshot(), null, 2);
+        }
+
+        window.__telemetrySnapshot = snapshot;
+
+        if (navigator.mediaDevices?.getDisplayMedia) {
+          const original = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+          navigator.mediaDevices.getDisplayMedia = (...args) => {
+            state.captureApiCalls += 1;
+            mark("display-capture-call");
+            return original(...args);
+          };
+        }
+
+        window.addEventListener(
+          "pointermove",
+          () => {
+            lastMoveAt = performance.now();
+          },
+          true,
+        );
+
+        document.addEventListener(
+          "pointerdown",
+          (event) => {
+            if (!event.isTrusted) {
+              state.untrustedEvents += 1;
+              mark("untrusted", { event: "pointerdown" });
+            }
+            lastDownAt = performance.now();
+          },
+          true,
+        );
+
+        document.addEventListener(
+          "click",
+          (event) => {
+            if (!event.isTrusted) {
+              state.untrustedEvents += 1;
+              mark("untrusted", { event: "click" });
+            }
+            if (strict && performance.now() - lastBlurAt < BLOCK_WINDOW_MS) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              state.blockedClicks += 1;
+              state.lastBlock = {
+                target: event.target?.id || event.target?.tagName || "unknown",
+              };
+              mark("click-blocked", state.lastBlock);
+              notice("Click blocked: the quiz lost focus. Wait a moment and try again.");
+              return;
+            }
+            const synthetic =
+              performance.now() - lastMoveAt > 2000 || performance.now() - lastDownAt > 1000;
+            if (synthetic) {
+              state.syntheticClicks += 1;
+              mark("synthetic-click", {
+                target: event.target?.id || event.target?.tagName || "unknown",
+              });
+            }
+            mark("click", {
+              target: event.target?.id || event.target?.tagName || "unknown",
+              trusted: event.isTrusted,
+            });
+          },
+          true,
+        );
+
+        document.addEventListener(
+          "keydown",
+          (event) => {
+            if (!event.isTrusted) {
+              state.untrustedEvents += 1;
+              mark("untrusted", { event: "keydown" });
+            }
+            mark("keydown", { key: event.key });
+          },
+          true,
+        );
+
+        for (const type of ["paste", "copy", "cut"]) {
+          document.addEventListener(type, () => mark(type), true);
+        }
+        document.addEventListener("selectionchange", () => mark("selectionchange"));
+        document.addEventListener("submit", (event) => {
+          event.preventDefault();
+          mark("submit");
+          notice("Answers submitted. This sandbox page does not grade them.");
+        });
+
+        window.addEventListener("blur", () => {
+          lastBlurAt = performance.now();
+          state.focusLosses += 1;
+          mark("blur");
+        });
+        window.addEventListener("focus", () => mark("focus"));
+        document.addEventListener("visibilitychange", () =>
+          mark("visibility", { state: document.visibilityState }),
+        );
+        document.addEventListener("securitypolicyviolation", (event) =>
+          mark("csp-violation", { blocked: event.blockedURI }),
+        );
+
+        new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              const element = node.nodeType === 1 ? node : node.parentElement;
+              if (
+                element &&
+                element !== document.body &&
+                !element.closest("#panel, #notice")
+              ) {
+                state.domMutations += 1;
+                if (!state.mutationSamples) state.mutationSamples = [];
+                if (state.mutationSamples.length < 5) {
+                  state.mutationSamples.push({
+                    node: element.tagName,
+                    parent: element.parentElement?.id || element.parentElement?.tagName || "",
+                    text: (element.textContent || "").slice(0, 40),
+                  });
+                }
+              }
+            }
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+      })();
+    </script>
+  </body>
+</html>

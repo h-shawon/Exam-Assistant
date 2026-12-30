@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Capture screen</title>
+    <style>
+      body { width: 24rem; margin: 1.5rem; font: 14px/1.5 system-ui, sans-serif; }
+      p { margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <h1>Capture screen</h1>
+    <p class="hint">
+      First allow the capture in the desktop window, then choose what to share. The picture is
+      resized and shown in that window. It is uploaded only if you press Send there, and it is
+      not saved.
+    </p>
+    <button id="ask" type="button">Ask the desktop app</button>
+    <button id="capture" type="button" disabled>Choose a screen and capture</button>
+    <p id="result" role="status"></p>
+    <script src="capture.js"></script>
+  </body>
+</html>

@@ -6,6 +6,72 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { startApp, startBrowser, until } from "./helpers.mjs";
 
+// The test can't press the desktop window's buttons, which is the point here:
+// without them, nothing the extension does may capture or upload anything. The
+// Rust tests follow a capture from Allow and Send to the provider.
+test("uploads and saves nothing while a capture is not approved", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "e2e-data-"));
+  let requests = 0;
+  const server = createServer((req, res) => {
+    if (req.method !== "GET") requests += 1;
+    res.setHeader("content-type", "text/html");
+    res.end("<!doctype html><title>Quiz</title><p>What is 6 x 7?</p>");
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const address = `http://127.0.0.1:${server.address().port}`;
+  const appDir = join(dataDir, "com.example.hybridapp");
+  await mkdir(appDir);
+  const settings = {
+    provider: "custom",
+    customAddress: `${address}/v1`,
+    providers: { custom: { key: "e2e-fake-key", model: "e2e-fake-model" } },
+  };
+  await writeFile(join(appDir, "settings.json"), JSON.stringify(settings), { mode: 0o600 });
+
+  const app = await startApp(dataDir);
+  const browser = await startBrowser();
+  t.after(async () => {
+    await browser.stop();
+    await app.stop();
+    server.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const page = await browser.context.newPage();
+  await page.goto(address);
+  await page.bringToFront();
+  const popup = await browser.openPopup(page);
+  await popup.waitForText("Not paired");
+  await popup.pair(app.code);
+  await popup.waitForText("Connected to the desktop app.");
+  await popup.click("#capture-desktop");
+  await popup.waitForText("Nothing is captured yet.");
+
+  // The app is already asking, so the browser capture has to wait its turn.
+  await popup.click("#capture-browser");
+  const capturePage = await until(
+    async () => browser.context.pages().find((opened) => opened.url().endsWith("/capture.html")),
+    "the capture tab",
+  );
+  await capturePage.waitForLoadState();
+  const share = capturePage.getByRole("button", { name: "Choose a screen and capture" });
+  assert.equal(await share.isDisabled(), true);
+  await capturePage.getByRole("button", { name: "Ask the desktop app" }).click();
+  await capturePage.getByText("Another capture is waiting").waitFor();
+  assert.equal(await share.isDisabled(), true);
+
+  // A picture that skips the question is refused.
+  const forced = await capturePage.evaluate(() =>
+    chrome.runtime.sendMessage({ type: "ocr-image", image: btoa("\x89PNG") }),
+  );
+  assert.equal(forced.ok, false);
+  assert.match(forced.error, /Allow the capture/);
+
+  await new Promise((done) => setTimeout(done, 1_000));
+  assert.equal(requests, 0, "nothing reached the provider");
+  await assert.rejects(stat(join(appDir, "captures")), "nothing was saved");
+});
+
 test("pairs, sends a page's text, and reconnects after the app restarts", async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), "e2e-data-"));
   const server = createServer((_req, res) => {

@@ -41,7 +41,7 @@ impl Provider {
         Self::Custom,
     ];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
             Self::OpenAi => "OpenAI",

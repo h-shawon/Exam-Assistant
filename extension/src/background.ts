@@ -1,4 +1,4 @@
-import { connect, pair, sendPage } from "./connection";
+import { askCapture, captureScreen, connect, pair, sendImage, sendPage } from "./connection";
 import type { Page, PopupRequest, PopupResponse } from "./messages";
 
 const RECONNECT_ALARM = "reconnect";
@@ -39,6 +39,24 @@ async function handle(request: PopupRequest): Promise<PopupResponse> {
       const page = await readActiveTab();
       await sendPage(page);
       return { ok: true, status, page };
+    }
+    case "capture-desktop": {
+      const status = await connect();
+      if (status !== "connected") return { ok: true, status };
+      await captureScreen();
+      return { ok: true, status, asked: true };
+    }
+    case "ask-capture": {
+      const status = await connect();
+      if (status !== "connected") return { ok: true, status };
+      await askCapture();
+      return { ok: true, status };
+    }
+    case "ocr-image": {
+      const status = await connect();
+      if (status !== "connected") return { ok: true, status };
+      await sendImage(request.image);
+      return { ok: true, status };
     }
   }
 }

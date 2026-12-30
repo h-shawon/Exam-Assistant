@@ -11,11 +11,14 @@ export type ConnectionStatus = "not-paired" | "wrong-code" | "app-not-running" |
 export type PopupRequest =
   | { type: "get-status" }
   | { type: "pair"; code: string }
-  | { type: "send-page" };
+  | { type: "send-page" }
+  | { type: "capture-desktop" }
+  | { type: "ask-capture" }
+  | { type: "ocr-image"; image: string };
 
 /** Background to popup. */
 export type PopupResponse =
-  | { ok: true; status: ConnectionStatus; page?: Page }
+  | { ok: true; status: ConnectionStatus; page?: Page; asked?: boolean }
   | { ok: false; error: string };
 
 // The two types below mirror ClientMessage and ServerMessage in
@@ -23,10 +26,16 @@ export type PopupResponse =
 export type ClientMessage =
   | { type: "hello"; code: string }
   | { type: "ping" }
-  | { type: "page"; id: number; page: Page };
+  | { type: "page"; id: number; page: Page }
+  | { type: "capture"; id: number }
+  | { type: "ask-capture"; id: number }
+  | { type: "ocr"; id: number; image: string };
 
 export type ServerMessage =
   | { type: "welcome" }
   | { type: "wrong-code" }
   | { type: "pong" }
-  | { type: "received"; id: number };
+  | { type: "received"; id: number }
+  | { type: "allowed"; id: number }
+  | { type: "capture-failed"; id: number; message: string }
+  | { type: "image-failed"; id: number; message: string };

@@ -53,8 +53,36 @@ fn claude(address: &str) -> Target {
 
 const GOOD: &str = r#"{"questions":[{"question":"2+2?","answer":"4","explanation":"Sum."}]}"#;
 
-fn body_of(request: &str) -> Value {
+pub(crate) fn body_of(request: &str) -> Value {
     serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+/// Answers several requests in order and returns its address and, later, the requests.
+pub(crate) async fn fake_series(responses: Vec<String>) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let requests = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for body in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !is_complete(&request) {
+                let read = stream.read(&mut buffer).await.unwrap();
+                assert!(read > 0, "the request ended early");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            seen.push(String::from_utf8(request).unwrap());
+        }
+        seen
+    });
+    (address, requests)
 }
 
 /// Answers one request and returns its address and, later, the request.
@@ -152,6 +180,69 @@ async fn says_when_the_provider_cannot_be_reached() {
     // Nothing listens on port 1.
     let error = list_models(Provider::Custom, "http://127.0.0.1:1", None).await;
     assert_eq!(error.unwrap_err(), UNREACHABLE);
+}
+
+#[tokio::test]
+async fn reads_text_from_an_image_with_the_chosen_model() {
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+    let (address, request) = fake("200 OK", &reply("What is 2+2?\nA) 3 B) 4", "stop")).await;
+    let text = read_image(&target(&address), &png).await.unwrap();
+    assert_eq!(text.text, "What is 2+2?\nA) 3 B) 4");
+    assert!(!text.cut_off);
+
+    let request = request.await.unwrap();
+    assert!(request.starts_with("POST /chat/completions "));
+    let body = body_of(&request);
+    assert_eq!(body["model"], "m");
+    let url = body["messages"][0]["content"][1]["image_url"]["url"]
+        .as_str()
+        .unwrap();
+    assert!(url.starts_with("data:image/png;base64,"), "{url}");
+    assert_eq!(
+        body["messages"][0]["content"][0]["text"],
+        OCR_INSTRUCTIONS,
+        "the image message asks only for the text"
+    );
+}
+
+#[tokio::test]
+async fn says_when_the_model_returns_no_text() {
+    let (address, _) = fake("200 OK", &reply("", "stop")).await;
+    let error = read_image(&target(&address), &[0x89, b'P', b'N', b'G'])
+        .await
+        .unwrap_err();
+    assert!(error.contains("accepts images"), "{error}");
+}
+
+#[tokio::test]
+async fn keeps_the_text_of_a_picture_that_was_cut_off() {
+    let png = [0x89, b'P', b'N', b'G'];
+    let (address, _) = fake("200 OK", &reply("What is", "length")).await;
+    let reading = read_image(&target(&address), &png).await.unwrap();
+    assert_eq!((reading.text.as_str(), reading.cut_off), ("What is", true));
+
+    let body = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+        "content": [{ "type": "text", "text": "What is" }],
+        "stop_reason": "max_tokens", "stop_sequence": null,
+        "usage": { "input_tokens": 1, "output_tokens": 1 },
+    });
+    let (address, _) = fake("200 OK", &body.to_string()).await;
+    let reading = read_image(&claude(&address), &png).await.unwrap();
+    assert_eq!((reading.text.as_str(), reading.cut_off), ("What is", true));
+}
+
+#[tokio::test]
+async fn says_how_long_it_waited_for_a_picture_to_be_read() {
+    // Accepts connections but never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", silent.local_addr().unwrap());
+    let png = [0x89, b'P', b'N', b'G'];
+    let short = Duration::from_millis(200);
+    for target in [target(&address), claude(&address)] {
+        let error = read_image_within(&target, &png, short).await.unwrap_err();
+        assert_eq!(error, UNREAD);
+    }
 }
 
 #[tokio::test]

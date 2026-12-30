@@ -3,16 +3,20 @@
 use std::time::Duration;
 
 use anthropic::types::messages::{
-    JsonOutputFormat, MessageCreateParams, MessageParam, OutputConfig, OutputError, StopReason,
+    Base64ImageSourceMediaType, ContentBlock, ContentBlockParam, ImageBlockParamSource,
+    JsonOutputFormat, MessageContentParam, MessageCreateParams, MessageParam, OutputConfig,
+    OutputError, StopReason,
 };
 use anthropic::types::models::ModelListParams;
 use anthropic::{CallError, Client, ClientBuilder, StreamError};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 
 use crate::settings::on_this_computer;
 
 use super::{
-    Answers, CUT_OFF, DECLINED, INSTRUCTIONS, INTERRUPTED, SILENT, TIMED_OUT, TIMEOUT, Target,
-    UNREACHABLE, WRONG_FORM, reported_error, status_error,
+    Answers, CUT_OFF, DECLINED, INSTRUCTIONS, INTERRUPTED, OCR_INSTRUCTIONS, Reading, SILENT,
+    TIMED_OUT, TIMEOUT, Target, UNREACHABLE, UNREAD, WRONG_FORM, reported_error, status_error,
 };
 
 /// Room for a page with many questions, including the model's thinking.
@@ -74,6 +78,56 @@ pub async fn ask(target: &Target, message: &str, silence: Duration) -> Result<An
         }
         .to_owned()
     })
+}
+
+/// Reads text from a screenshot with the chosen Claude model.
+pub async fn read_image(
+    target: &Target,
+    image: &[u8],
+    media: &str,
+    timeout: Duration,
+) -> Result<Reading, String> {
+    let key = target.key.as_deref().unwrap_or_default();
+    let model = target.model.as_str();
+    let client = client(&target.address, key, timeout, 0)?;
+    let media_type = if media == "image/png" {
+        Base64ImageSourceMediaType::Png
+    } else {
+        Base64ImageSourceMediaType::Jpeg
+    };
+    let content = MessageContentParam::Blocks(vec![
+        ContentBlockParam::text(OCR_INSTRUCTIONS),
+        ContentBlockParam::image(ImageBlockParamSource::base64(
+            STANDARD.encode(image),
+            media_type,
+        )),
+    ]);
+    let params = MessageCreateParams::new(
+        model.to_owned(),
+        [MessageParam::user(content)],
+        MAX_TOKENS,
+    );
+    let message = client.messages().create(params).await.map_err(|e| match e {
+        CallError::Timeout(_) => UNREAD.into(),
+        e => explain(e, key),
+    })?;
+    if matches!(message.stop_reason, Some(StopReason::Refusal)) {
+        return Err(DECLINED.into());
+    }
+    let cut_off = matches!(
+        message.stop_reason,
+        Some(StopReason::MaxTokens | StopReason::ModelContextWindowExceeded)
+    );
+    let text = message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(Reading { text, cut_off })
 }
 
 fn explain_stream(error: StreamError, key: &str) -> String {
