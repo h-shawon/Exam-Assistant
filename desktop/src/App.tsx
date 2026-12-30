@@ -322,7 +322,7 @@ function AssistantView({ state, inMain }: { state: AssistantState; inMain?: bool
     if (state.picture || state.ask) return null;
     return (
       <p role="status">
-        To send a page, open it in your browser, click the Hybrid App extension and choose “Answer
+        To send a page, open it in your browser, click the Exam Assistant extension and choose “Answer
         the question on this page”.
       </p>
     );
@@ -398,7 +398,7 @@ function MainWindow() {
 
   return (
     <main>
-      <h1>Hybrid App</h1>
+      <h1>Exam Assistant</h1>
       {bridge.error && <p role="alert">{bridge.error}</p>}
       {assistant.ask && <Approval ask={assistant.ask} />}
       {assistant.picture && <Preview picture={assistant.picture} />}

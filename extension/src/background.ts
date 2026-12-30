@@ -13,7 +13,7 @@ async function readActiveTab(): Promise<Page> {
   await chrome.scripting.executeScript({ target, files: ["content.js"] });
   const [injection] = await chrome.scripting.executeScript({
     target,
-    func: () => globalThis.hybridAppReadPage?.(),
+    func: () => globalThis.examAssistantReadPage?.(),
   });
   const page = injection?.result;
   if (!page) throw new Error("The page did not answer.");

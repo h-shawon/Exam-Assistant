@@ -688,30 +688,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "desktop"
-version = "0.1.0"
-dependencies = [
- "anthropic",
- "base64 0.23.1",
- "dbus",
- "futures-util",
- "getrandom 0.4.4",
- "image 0.25.10",
- "percent-encoding",
- "reqwest",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tokio",
- "tokio-tungstenite",
- "url",
- "xcap",
-]
-
-[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -924,6 +900,30 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "exam-assistant"
+version = "0.1.0"
+dependencies = [
+ "anthropic",
+ "base64 0.23.1",
+ "dbus",
+ "futures-util",
+ "getrandom 0.4.4",
+ "image 0.25.10",
+ "percent-encoding",
+ "reqwest",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "xcap",
 ]
 
 [[package]]

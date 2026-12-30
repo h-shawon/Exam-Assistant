@@ -123,7 +123,7 @@ mod portal {
         let mut options = PropMap::new();
         options.insert(
             "handle_token".into(),
-            Variant(Box::new(format!("hybridapp{nanos}")) as Box<dyn RefArg>),
+            Variant(Box::new(format!("examassistant{nanos}")) as Box<dyn RefArg>),
         );
         options.insert("interactive".into(), Variant(Box::new(false)));
         let (request,): (dbus::Path<'static>,) = portal
@@ -202,7 +202,7 @@ mod portal {
         /// A file with a space in its name, as a portal would report it.
         fn file(name: &str, contents: &[u8]) -> (PathBuf, String) {
             let path = std::env::temp_dir()
-                .join(format!("hybrid app {name} {}.png", std::process::id()));
+                .join(format!("exam assistant {name} {}.png", std::process::id()));
             fs::write(&path, contents).unwrap();
             let uri = format!("file://{}", path.display().to_string().replace(' ', "%20"));
             (path, uri)
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn deletes_only_the_screenshots_it_saved() {
-        let data = std::env::temp_dir().join(format!("hybrid-captures-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("exam-assistant-captures-{}", std::process::id()));
         let dir = data.join("captures");
         fs::create_dir_all(&dir).unwrap();
         for name in ["screen-1.png", "screen-23.png", "screen-.png", "mine.png"] {

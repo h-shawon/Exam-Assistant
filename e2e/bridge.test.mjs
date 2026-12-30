@@ -19,7 +19,7 @@ test("uploads and saves nothing while a capture is not approved", async (t) => {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const address = `http://127.0.0.1:${server.address().port}`;
-  const appDir = join(dataDir, "com.example.hybridapp");
+  const appDir = join(dataDir, "io.examassistant.desktop");
   await mkdir(appDir);
   const settings = {
     provider: "custom",
@@ -160,7 +160,7 @@ test("sends a page's text to the chosen provider with its model and key", async 
   const address = `http://127.0.0.1:${server.address().port}`;
 
   // The app reads this instead of the real settings, because of its data folder.
-  const appDir = join(dataDir, "com.example.hybridapp");
+  const appDir = join(dataDir, "io.examassistant.desktop");
   await mkdir(appDir);
   const settings = {
     provider: "custom",
@@ -201,7 +201,7 @@ test("sends a page's text to the chosen provider with its model and key", async 
 test("starts even if it can't read its settings, and leaves the file alone", async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), "e2e-data-"));
   // Reading a folder fails, whoever runs the test.
-  const settings = join(dataDir, "com.example.hybridapp/settings.json");
+  const settings = join(dataDir, "io.examassistant.desktop/settings.json");
   await mkdir(settings, { recursive: true });
   // This waits for the pairing code, which the app writes after the settings.
   const app = await startApp(dataDir);

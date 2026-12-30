@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Hybrid App Companion",
+  "name": "Exam Assistant Companion",
   "version": "0.1.0",
-  "description": "Browser companion for the Hybrid App desktop app.",
+  "description": "Browser companion for the Exam Assistant desktop app.",
   "minimum_chrome_version": "120",
   "permissions": [
     "activeTab",
@@ -14,7 +14,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Hybrid App",
+    "default_title": "Exam Assistant",
     "default_popup": "popup.html"
   }
 }

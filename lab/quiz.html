@@ -98,10 +98,10 @@
 
         function checkFootprints() {
           const found = [];
-          for (const name of ["hybridAppReadPage", "__TAURI_INTERNALS__", "__TAURI__"]) {
+          for (const name of ["examAssistantReadPage", "__TAURI_INTERNALS__", "__TAURI__"]) {
             if (name in window) found.push(name);
           }
-          if (document.querySelector("[data-hybrid-app], #hybrid-app-root")) found.push("dom-canary");
+          if (document.querySelector("[data-exam-assistant], #exam-assistant-root")) found.push("dom-canary");
           state.extensionFootprint = found;
         }
 

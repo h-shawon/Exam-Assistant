@@ -6,7 +6,7 @@ import { chromium } from "playwright-core";
 
 const root = resolve(import.meta.dirname, "..");
 const extension = join(root, "extension/dist");
-const binary = process.env.APP_BINARY ?? join(root, "desktop/src-tauri/target/debug/desktop");
+const binary = process.env.APP_BINARY ?? join(root, "desktop/src-tauri/target/debug/exam-assistant");
 
 export async function until(check, what, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
@@ -22,7 +22,7 @@ export async function until(check, what, timeoutMs = 15_000) {
 export async function startApp(dataDir) {
   const app = spawn(binary, { env: { ...process.env, XDG_DATA_HOME: dataDir }, stdio: "ignore" });
   const exited = new Promise((done) => app.once("exit", done));
-  const codeFile = join(dataDir, "com.example.hybridapp/pairing-code");
+  const codeFile = join(dataDir, "io.examassistant.desktop/pairing-code");
   const code = await until(() => readFile(codeFile, "utf8"), "the pairing code");
   return {
     code,
